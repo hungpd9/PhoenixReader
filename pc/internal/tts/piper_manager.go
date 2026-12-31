@@ -21,7 +21,6 @@ const (
 	sherpaWinRuntimeURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2"
 	espeakDataZipURL    = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.zip"
 	vietPiperHFBase     = "https://huggingface.co/vnhellboy/vietnamese-piper-voices/resolve/main"
-	maiLinhHFBase       = "https://huggingface.co/beyoru/MaiLinh-TTS-CoreML/resolve/main/Mai%20Linh"
 	vietTinyHFBase      = "https://huggingface.co/anhnq1130/VietTiny-TTS/resolve/main/sherpa-onnx"
 )
 
@@ -149,22 +148,6 @@ var curatedPiperVoices = []PiperVoiceSpec{
 		TokensURL:    vietTinyHFBase + "/tokens.txt",
 		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
 		ApproxSizeMB: 7,
-	},
-
-	// --- Mai Linh (Piper VITS chuẩn từ beyoru/MaiLinh-TTS-CoreML) ---
-	{
-		ID:           "piper:mailinh",
-		ModelKey:     "mailinh",
-		ModelKind:    "piper_json",
-		SpeakerID:    0,
-		Name:         "Mai Linh (Nữ · Piper VITS)",
-		Description:  "Giọng nữ Việt tự nhiên chất lượng cao (beyoru/MaiLinh-TTS), chạy 100% offline",
-		Language:     "vi",
-		Gender:       "Female",
-		OnnxFileName: "mailinh250626.onnx",
-		OnnxURL:      maiLinhHFBase + "/mailinh250626.onnx",
-		ConfigURL:    maiLinhHFBase + "/mailinh250626.onnx.json",
-		ApproxSizeMB: 63,
 	},
 
 	// --- Vietnamese Piper Voices (vnhellboy) ---

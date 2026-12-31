@@ -131,19 +131,4 @@ func TestLiveMaiLinhAndVietTiny(t *testing.T) {
 	} else {
 		t.Logf("VietTiny Hải Đăng (warm switch) PASS: %d bytes WAV in %v", len(wavVT2), time.Since(t2))
 	}
-
-	// 2. Test Mai Linh (raw Piper .onnx + .onnx.json with auto metadata patch)
-	t3 := time.Now()
-	if err := mgr.DownloadVoice(ctx, "piper:mailinh"); err != nil {
-		t.Fatalf("Download Mai Linh failed: %v", err)
-	}
-	t.Logf("Downloaded Mai Linh in %v", time.Since(t3))
-
-	t4 := time.Now()
-	wavML, err := mgr.SynthesizeWAV(ctx, "Chương IV: Ánh chiều tà dần buông, Linton nằm trên bãi cỏ trước nhà.", "piper:mailinh", 1.05)
-	if err != nil {
-		t.Errorf("Mai Linh synth FAILED: %v", err)
-	} else {
-		t.Logf("Mai Linh PASS: %d bytes WAV in %v", len(wavML), time.Since(t4))
-	}
 }

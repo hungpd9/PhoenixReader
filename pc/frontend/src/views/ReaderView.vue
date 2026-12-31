@@ -33,6 +33,7 @@ import {
   highlightTtsSentence,
   type ReadableSentence,
 } from '../reader/ttsEngine'
+import { VIVUT_VOICES, synthesizeViVutWavBlob } from '../reader/vivutEngine'
 import { useAppStore } from '../stores/appStore'
 import type {
   Bookmark,
@@ -121,7 +122,7 @@ const ttsVoiceId = ref(store.settings.ttsVoice || 'vi-VN-HoaiMyNeural')
 const ttsRate = ref(store.settings.ttsRate > 0 ? store.settings.ttsRate : 1.0)
 const ttsSentences = ref<ReadableSentence[]>([])
 const ttsIndex = ref(0)
-const ttsActiveEngine = ref<'piper' | 'edge' | 'system'>('edge')
+const ttsActiveEngine = ref<'vivut' | 'piper' | 'edge' | 'system'>('edge')
 let ttsAudio: HTMLAudioElement | null = null
 let ttsAudioBlobUrl: string | null = null
 let ttsAudioLoadedIdx = -1
@@ -130,6 +131,7 @@ let activeSystemUtterance: SpeechSynthesisUtterance | null = null
 let ttsSessionId = 0
 let ttsPrefetchTimer: number | undefined
 const ttsPrefetchCache = new Map<string, Promise<string>>()
+const vivutBlobCache = new Map<string, Promise<Blob>>()
 const ttsLastOffsetMap = new Map<string, number>()
 
 function ttsPosKey(bookHash: string, chapIdx: number): string {
@@ -645,17 +647,47 @@ function closeTts() {
   if (proseRef.value) clearTtsHighlight(proseRef.value)
 }
 
-function getOrSynthesizeEdgeAudio(text: string, voiceId: string, rate: number): Promise<string> {
+function getOrSynthesizeAudioUrl(text: string, voiceId: string, rate: number): Promise<string> {
   const key = `${voiceId}|${rate}|${text}`
+  if (voiceId.startsWith('vivut:')) {
+    let blobPromise = vivutBlobCache.get(key)
+    if (!blobPromise) {
+      blobPromise = synthesizeViVutWavBlob(text, voiceId, rate)
+      if (vivutBlobCache.size > 20) vivutBlobCache.clear()
+      vivutBlobCache.set(key, blobPromise)
+      blobPromise.catch(() => {
+        vivutBlobCache.delete(key)
+      })
+    }
+    return blobPromise.then((blob) => URL.createObjectURL(blob))
+  }
   const existing = ttsPrefetchCache.get(key)
-  if (existing) return existing
+  if (existing) return existing.then((uri) => dataUriToBlobUrl(uri))
   const promise = api.synthesizeTTS(text, voiceId, rate).then((r) => r.audioDataUri)
   if (ttsPrefetchCache.size > 30) ttsPrefetchCache.clear()
   ttsPrefetchCache.set(key, promise)
   promise.catch(() => {
     ttsPrefetchCache.delete(key)
   })
-  return promise
+  return promise.then((uri) => dataUriToBlobUrl(uri))
+}
+
+function prefetchAudioSegment(text: string, voiceId: string, rate: number): Promise<unknown> {
+  const key = `${voiceId}|${rate}|${text}`
+  if (voiceId.startsWith('vivut:')) {
+    if (vivutBlobCache.has(key)) return vivutBlobCache.get(key)!
+    const p = synthesizeViVutWavBlob(text, voiceId, rate)
+    if (vivutBlobCache.size > 20) vivutBlobCache.clear()
+    vivutBlobCache.set(key, p)
+    p.catch(() => vivutBlobCache.delete(key))
+    return p
+  }
+  if (ttsPrefetchCache.has(key)) return ttsPrefetchCache.get(key)!
+  const p = api.synthesizeTTS(text, voiceId, rate).then((r) => r.audioDataUri)
+  if (ttsPrefetchCache.size > 30) ttsPrefetchCache.clear()
+  ttsPrefetchCache.set(key, p)
+  p.catch(() => ttsPrefetchCache.delete(key))
+  return p
 }
 
 function scrollToTtsSpan(span: HTMLElement | null) {
@@ -783,13 +815,19 @@ async function playTtsAt(idx: number) {
   try {
     const voiceAtStart = ttsVoiceId.value
     const rateAtStart = ttsRate.value
-    const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, voiceAtStart, rateAtStart)
-    if (session !== ttsSessionId || !ttsPlaying.value) return
+    const blobUrl = await getOrSynthesizeAudioUrl(sentence.text, voiceAtStart, rateAtStart)
+    if (session !== ttsSessionId || !ttsPlaying.value) {
+      URL.revokeObjectURL(blobUrl)
+      return
+    }
 
-    ttsActiveEngine.value = voiceAtStart.startsWith('piper:') ? 'piper' : 'edge'
+    ttsActiveEngine.value = voiceAtStart.startsWith('vivut:')
+      ? 'vivut'
+      : voiceAtStart.startsWith('piper:')
+        ? 'piper'
+        : 'edge'
     ttsLoading.value = false
 
-    const blobUrl = dataUriToBlobUrl(audioDataUri)
     const audio = new Audio(blobUrl)
     ttsAudio = audio
     ttsAudioBlobUrl = blobUrl
@@ -807,7 +845,7 @@ async function playTtsAt(idx: number) {
     }
     await audio.play()
 
-    // Lookahead pre-buffer: sequentially cache next 3 segments (~90s audio cushion) to disk + RAM
+    // Lookahead pre-buffer: sequentially cache next 3 segments (~90s audio cushion)
     ttsPrefetchTimer = window.setTimeout(async () => {
       for (const offset of [1, 2, 3]) {
         if (session !== ttsSessionId || !ttsPlaying.value) return
@@ -815,7 +853,7 @@ async function playTtsAt(idx: number) {
         if (nextIdx >= ttsSentences.value.length) break
         const nextText = ttsSentences.value[nextIdx].text
         try {
-          await getOrSynthesizeEdgeAudio(nextText, voiceAtStart, rateAtStart)
+          await prefetchAudioSegment(nextText, voiceAtStart, rateAtStart)
         } catch {
           // ignore background prefetch error; foreground play will retry cleanly
         }
@@ -827,11 +865,17 @@ async function playTtsAt(idx: number) {
     try {
       await new Promise((r) => window.setTimeout(r, 400))
       if (session !== ttsSessionId || !ttsPlaying.value) return
-      const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, ttsVoiceId.value, ttsRate.value)
-      if (session !== ttsSessionId || !ttsPlaying.value) return
-      ttsActiveEngine.value = ttsVoiceId.value.startsWith('piper:') ? 'piper' : 'edge'
+      const blobUrl = await getOrSynthesizeAudioUrl(sentence.text, ttsVoiceId.value, ttsRate.value)
+      if (session !== ttsSessionId || !ttsPlaying.value) {
+        URL.revokeObjectURL(blobUrl)
+        return
+      }
+      ttsActiveEngine.value = ttsVoiceId.value.startsWith('vivut:')
+        ? 'vivut'
+        : ttsVoiceId.value.startsWith('piper:')
+          ? 'piper'
+          : 'edge'
       ttsLoading.value = false
-      const blobUrl = dataUriToBlobUrl(audioDataUri)
       const audio = new Audio(blobUrl)
       ttsAudio = audio
       ttsAudioBlobUrl = blobUrl
@@ -847,7 +891,7 @@ async function playTtsAt(idx: number) {
       if (session !== ttsSessionId || !ttsPlaying.value) return
       ttsLoading.value = false
       ttsPlaying.value = false
-      store.showToast('Mất kết nối Edge TTS — bấm Play để thử lại hoặc chọn giọng Offline', 4500)
+      store.showToast('Lỗi tổng hợp giọng đọc — bấm Play để thử lại hoặc chọn giọng khác', 4500)
     }
   }
 }
@@ -890,7 +934,7 @@ function toggleTtsPlay() {
   }
   if (ttsPlaying.value) {
     ttsPlaying.value = false
-    if ((ttsActiveEngine.value === 'edge' || ttsActiveEngine.value === 'piper') && ttsAudio && !ttsAudio.ended) {
+    if ((ttsActiveEngine.value === 'vivut' || ttsActiveEngine.value === 'edge' || ttsActiveEngine.value === 'piper') && ttsAudio && !ttsAudio.ended) {
       // Instant pause: keep loaded audio & exact playback position
       ttsAudio.pause()
       return
@@ -1194,7 +1238,7 @@ watch(
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   api.listTTSVoices().then((voices) => {
-    ttsVoices.value = voices ?? []
+    ttsVoices.value = [...VIVUT_VOICES, ...(voices ?? [])]
     const savedVoice = store.settings.ttsVoice
     if (savedVoice && ttsVoices.value.some((v) => v.id === savedVoice)) {
       ttsVoiceId.value = savedVoice
@@ -1204,7 +1248,9 @@ onMounted(async () => {
     if (store.settings.ttsRate > 0) {
       ttsRate.value = store.settings.ttsRate
     }
-  }).catch(() => {})
+  }).catch(() => {
+    ttsVoices.value = [...VIVUT_VOICES]
+  })
   if (viewportRef.value) {
     resizeObserver = new ResizeObserver(() => {
       void recalcSpreads(false)
