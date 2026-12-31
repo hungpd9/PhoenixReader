@@ -3,9 +3,7 @@ package tts
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -21,7 +19,9 @@ import (
 
 const (
 	edgeTrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-	edgeChromiumFullVer    = "130.0.2849.68"
+	edgeChromiumFullVer    = "143.0.3650.75"
+	edgeChromiumMajorVer   = "143"
+	edgeSecMSGECVersion    = "2-" + edgeChromiumFullVer
 	edgeWSEndpoint         = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
 )
 
@@ -43,9 +43,10 @@ type SynthesizeResult struct {
 
 // Service synthesizes speech using Microsoft Edge Neural TTS with in-memory LRU caching.
 type Service struct {
-	mu    sync.RWMutex
-	cache map[string]string // key -> data:audio/mpeg;base64,...
-	order []string
+	mu        sync.RWMutex
+	cache     map[string]string // key -> data:audio/mpeg;base64,...
+	order     []string
+	clockSkew float64 // seconds offset from Microsoft server Date header
 }
 
 func NewService() *Service {
@@ -124,15 +125,23 @@ func (s *Service) putCache(key, val string) {
 	s.order = append(s.order, key)
 }
 
-// generateSecMSGEC computes the deterministic SHA-256 token required by Edge TTS WebSocket.
-func generateSecMSGEC(now time.Time) string {
-	// Windows FileTime epoch offset (seconds between 1601-01-01 and 1970-01-01)
-	ticks := now.UTC().Unix() + 11644473600
-	ticks -= ticks % 300
-	ticks *= 10_000_000
-	raw := fmt.Sprintf("%d%s", ticks, edgeTrustedClientToken)
-	sum := sha256.Sum256([]byte(raw))
-	return strings.ToUpper(hex.EncodeToString(sum[:]))
+func (s *Service) currentAdjustedUnix() float64 {
+	s.mu.RLock()
+	skew := s.clockSkew
+	s.mu.RUnlock()
+	return float64(time.Now().UTC().Unix()) + skew
+}
+
+func (s *Service) adjustClockSkewFromHeader(dateHeader string) bool {
+	srvSec, ok := parseServerDateSeconds(dateHeader)
+	if !ok {
+		return false
+	}
+	clientSec := float64(time.Now().UTC().Unix())
+	s.mu.Lock()
+	s.clockSkew = srvSec - clientSec
+	s.mu.Unlock()
+	return true
 }
 
 func formatSSMLRate(rate float64) string {
@@ -143,62 +152,96 @@ func formatSSMLRate(rate float64) string {
 	return fmt.Sprintf("%d%%", pct)
 }
 
+// formatFullVoiceName converts short voice IDs like "vi-VN-HoaiMyNeural"
+// into "Microsoft Server Speech Text to Speech Voice (vi-VN, HoaiMyNeural)".
+func formatFullVoiceName(voiceID string) string {
+	if strings.HasPrefix(voiceID, "Microsoft Server Speech") {
+		return voiceID
+	}
+	parts := strings.SplitN(voiceID, "-", 3)
+	if len(parts) == 3 {
+		return fmt.Sprintf("Microsoft Server Speech Text to Speech Voice (%s-%s, %s)", parts[0], parts[1], parts[2])
+	}
+	return voiceID
+}
+
 func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
+	var lastErr error
+	// Retry once automatically on clock-skew 403 or transient Edge node reset
+	for attempt := 0; attempt < 2; attempt++ {
+		audio, retry, err := s.synthesizeEdgeWSOnce(ctx, text, voiceID, rateStr)
+		if err == nil {
+			return audio, nil
+		}
+		lastErr = err
+		if !retry && attempt > 0 {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *Service) synthesizeEdgeWSOnce(ctx context.Context, text, voiceID, rateStr string) ([]byte, bool, error) {
 	connID := strings.ReplaceAll(uuid.NewString(), "-", "")
-	gec := generateSecMSGEC(time.Now())
+	gec := generateSecMSGECv2(s.currentAdjustedUnix())
 	wsURL := fmt.Sprintf(
-		"%s?TrustedClientToken=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=1-%s&ConnectionId=%s",
-		edgeWSEndpoint, edgeTrustedClientToken, gec, edgeChromiumFullVer, connID,
+		"%s?TrustedClientToken=%s&ConnectionId=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=%s",
+		edgeWSEndpoint, edgeTrustedClientToken, connID, gec, edgeSecMSGECVersion,
 	)
 
 	headers := http.Header{}
 	headers.Set("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
-	headers.Set("User-Agent", fmt.Sprintf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s Safari/537.36 Edg/%s", edgeChromiumFullVer, edgeChromiumFullVer))
+	headers.Set("User-Agent", fmt.Sprintf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 Edg/%s.0.0.0", edgeChromiumMajorVer, edgeChromiumMajorVer))
+	headers.Set("Accept-Language", "en-US,en;q=0.9")
 	headers.Set("Pragma", "no-cache")
 	headers.Set("Cache-Control", "no-cache")
+	headers.Set("Cookie", fmt.Sprintf("muid=%s;", generateMUID()))
 
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	dialer := websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
-	}
+	dialer := *websocket.DefaultDialer
+	dialer.HandshakeTimeout = 10 * time.Second
 	conn, resp, err := dialer.DialContext(dialCtx, wsURL, headers)
 	if err != nil {
 		if resp != nil {
-			return nil, fmt.Errorf("Edge TTS kết nối lỗi HTTP %d: %w", resp.StatusCode, err)
+			if resp.StatusCode == http.StatusForbidden && s.adjustClockSkewFromHeader(resp.Header.Get("Date")) {
+				return nil, true, fmt.Errorf("Edge TTS HTTP 403 (đang đồng bộ giờ máy chủ)")
+			}
+			return nil, false, fmt.Errorf("Edge TTS kết nối lỗi HTTP %d: %w", resp.StatusCode, err)
 		}
-		return nil, fmt.Errorf("Edge TTS kết nối lỗi: %w", err)
+		return nil, false, fmt.Errorf("Edge TTS kết nối lỗi: %w", err)
 	}
 	defer conn.Close()
 
 	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
-	ts := time.Now().UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
+	ts := time.Unix(int64(s.currentAdjustedUnix()), 0).UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 
 	// 1. Send speech.config
 	configMsg := fmt.Sprintf(
 		"X-Timestamp:%s\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"+
-			`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`,
+			`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`+"\r\n",
 		ts,
 	)
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(configMsg)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	// 2. Send SSML payload
+	// 2. Send SSML payload (Edge TTS requires full Microsoft Server Speech voice name)
 	reqID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	escapedText := html.EscapeString(text)
+	fullVoice := formatFullVoiceName(voiceID)
 	ssml := fmt.Sprintf(
 		"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"+
 			"<voice name='%s'><prosody pitch='+0Hz' rate='%s' volume='+0%%'>%s</prosody></voice></speak>",
-		voiceID, rateStr, escapedText,
+		fullVoice, rateStr, escapedText,
 	)
 	ssmlMsg := fmt.Sprintf(
 		"X-RequestId:%s\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:%sZ\r\nPath:ssml\r\n\r\n%s",
 		reqID, ts, ssml,
 	)
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(ssmlMsg)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// 3. Collect binary MP3 audio frames until turn.end
@@ -211,18 +254,17 @@ func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr s
 			if audioBuf.Len() > 0 {
 				break
 			}
-			return nil, err
+			return nil, false, err
 		}
 		switch msgType {
 		case websocket.TextMessage:
 			if strings.Contains(string(data), "Path:turn.end") {
-				return audioBuf.Bytes(), nil
+				return audioBuf.Bytes(), false, nil
 			}
 		case websocket.BinaryMessage:
 			if len(data) < 2 {
 				continue
 			}
-			// Binary frame starts with 2-byte big-endian header length, followed by header + MP3 payload
 			headerLen := int(data[0])<<8 | int(data[1])
 			payloadStart := 2 + headerLen
 			if payloadStart < len(data) && bytes.Contains(data[2:min(len(data), payloadStart)], []byte("Path:audio")) {
@@ -233,5 +275,5 @@ func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr s
 		}
 	}
 
-	return audioBuf.Bytes(), nil
+	return audioBuf.Bytes(), false, nil
 }

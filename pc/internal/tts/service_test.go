@@ -1,19 +1,26 @@
 package tts
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestSecMSGECAndRateFormatting(t *testing.T) {
+	const wantRef = "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2"
+	if gotRef := generateSecMSGECv2(1700000000); gotRef != wantRef {
+		t.Fatalf("Sec-MS-GEC v2 mismatch:\n got: %s\nwant: %s", gotRef, wantRef)
+	}
 	ts := time.Date(2026, 12, 31, 12, 42, 30, 0, time.UTC)
-	gec := generateSecMSGEC(ts)
-	if len(gec) != 64 {
-		t.Fatalf("expected 64-char uppercase hex SHA-256, got %q", gec)
+	gec := generateSecMSGECv2(float64(ts.Unix()))
+	parts := strings.Split(gec, "-")
+	if len(parts) != 2 || len(parts[0]) != 16 || len(parts[1]) != 64 {
+		t.Fatalf("expected v2 GEC format <16-hex>-<64-hex>, got %q", gec)
 	}
 	// Two timestamps in the same 5-minute window must yield identical GEC
 	ts2 := time.Date(2026, 12, 31, 12, 44, 59, 0, time.UTC)
-	if gec != generateSecMSGEC(ts2) {
+	if gec != generateSecMSGECv2(float64(ts2.Unix())) {
 		t.Fatalf("expected same GEC within 5-minute bucket")
 	}
 
@@ -31,4 +38,19 @@ func TestSecMSGECAndRateFormatting(t *testing.T) {
 	if len(svc.ListVoices()) < 5 {
 		t.Fatalf("expected curated voices list")
 	}
+}
+
+func TestLiveEdgeTTSVietnamese(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skip live network test in -short mode")
+	}
+	svc := NewService()
+	res, err := svc.Synthesize(context.Background(), "Xin chào PhoenixReader, đây là giọng đọc tiếng Việt.", "vi-VN-HoaiMyNeural", 1.0)
+	if err != nil {
+		t.Fatalf("live Edge TTS failed: %v", err)
+	}
+	if !strings.HasPrefix(res.AudioDataURI, "data:audio/mpeg;base64,") || len(res.AudioDataURI) < 1000 {
+		t.Fatalf("unexpected audio response length: %d", len(res.AudioDataURI))
+	}
+	t.Logf("SUCCESS! Received %d bytes of base64 MP3 audio from Edge Neural TTS", len(res.AudioDataURI))
 }
