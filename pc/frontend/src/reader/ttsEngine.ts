@@ -29,82 +29,77 @@ function collectSegments(root: HTMLElement): { segments: TextSeg[]; fullText: st
 }
 
 /**
- * Extracts natural sentences from proseEl with exact DOM character offsets.
- * Long sentences (>260 chars) are split softly on commas/spaces for low-latency TTS synthesis.
+ * Groups text from proseEl into natural paragraph/multi-sentence chunks (~450-700 chars)
+ * so Edge Neural TTS produces smooth, continuous speech without choppy per-sentence pauses
+ * or WebSocket rate-limiting.
  */
 export function extractSentencesFromProse(proseEl: HTMLElement): ReadableSentence[] {
   const { fullText } = collectSegments(proseEl)
   if (!fullText.trim()) return []
 
-  const sentences: ReadableSentence[] = []
+  const rawUnits: { text: string; start: number; end: number }[] = []
   const sentenceRegex = /[^.!?\u2026;\n]+(?:[.!?\u2026;]+["”’)\]]*|\n+|$)/g
   let match: RegExpExecArray | null
 
-  const pushChunk = (start: number, end: number) => {
-    const raw = fullText.slice(start, end)
-    const trimmed = raw.trim()
-    if (!trimmed || !/[\p{L}\p{N}]/u.test(trimmed)) return
-
-    const leadSpaces = raw.length - raw.trimStart().length
-    const trailSpaces = raw.length - raw.trimEnd().length
-    const adjStart = start + leadSpaces
-    const adjEnd = end - trailSpaces
-
-    if (trimmed.length <= 260) {
-      sentences.push({
-        index: sentences.length,
-        text: trimmed.replace(/\s+/g, ' '),
-        startOffset: adjStart,
-        endOffset: adjEnd,
-      })
-      return
-    }
-
-    // Split overly long run-on sentences at comma or space near ~220 chars
-    let cursor = adjStart
-    while (cursor < adjEnd) {
-      if (adjEnd - cursor <= 260) {
-        const sub = fullText.slice(cursor, adjEnd).trim()
-        if (sub) {
-          sentences.push({
-            index: sentences.length,
-            text: sub.replace(/\s+/g, ' '),
-            startOffset: cursor,
-            endOffset: adjEnd,
-          })
-        }
-        break
-      }
-      const windowEnd = cursor + 240
-      let splitAt = fullText.lastIndexOf(',', windowEnd)
-      if (splitAt <= cursor + 80) {
-        splitAt = fullText.lastIndexOf(' ', windowEnd)
-      }
-      if (splitAt <= cursor + 40) {
-        splitAt = windowEnd
-      } else {
-        splitAt += 1
-      }
-      const sub = fullText.slice(cursor, splitAt).trim()
-      if (sub) {
-        sentences.push({
-          index: sentences.length,
-          text: sub.replace(/\s+/g, ' '),
-          startOffset: cursor,
-          endOffset: splitAt,
-        })
-      }
-      cursor = splitAt
-      while (cursor < adjEnd && /\s/.test(fullText[cursor])) cursor++
-    }
-  }
-
   while ((match = sentenceRegex.exec(fullText)) !== null) {
     if (match[0].length === 0) break
-    pushChunk(match.index, match.index + match[0].length)
+    const raw = match[0]
+    const trimmed = raw.trim()
+    if (!trimmed || !/[\p{L}\p{N}]/u.test(trimmed)) continue
+    const lead = raw.length - raw.trimStart().length
+    const trail = raw.length - raw.trimEnd().length
+    rawUnits.push({
+      text: trimmed.replace(/\s+/g, ' '),
+      start: match.index + lead,
+      end: match.index + raw.length - trail,
+    })
   }
 
-  return sentences
+  if (rawUnits.length === 0) return []
+
+  // Merge short adjacent sentences into ~500-700 char smooth reading chunks
+  const targetMax = 650
+  const targetMin = 280
+  const chunks: ReadableSentence[] = []
+
+  let curStart = rawUnits[0].start
+  let curEnd = rawUnits[0].end
+  let curParts = [rawUnits[0].text]
+  let curLen = rawUnits[0].text.length
+
+  const flush = () => {
+    if (curParts.length === 0) return
+    chunks.push({
+      index: chunks.length,
+      text: curParts.join(' '),
+      startOffset: curStart,
+      endOffset: curEnd,
+    })
+    curParts = []
+    curLen = 0
+  }
+
+  for (let i = 1; i < rawUnits.length; i++) {
+    const u = rawUnits[i]
+    const gapBetween = fullText.slice(curEnd, u.start)
+    const isParagraphBreak = gapBetween.includes('\n')
+    const wouldExceed = curLen + 1 + u.text.length > targetMax
+
+    if (wouldExceed || (isParagraphBreak && curLen >= targetMin)) {
+      flush()
+      curStart = u.start
+      curEnd = u.end
+      curParts = [u.text]
+      curLen = u.text.length
+    } else {
+      curParts.push(u.text)
+      curEnd = u.end
+      curLen += 1 + u.text.length
+    }
+  }
+  flush()
+
+  return chunks
 }
 
 /**

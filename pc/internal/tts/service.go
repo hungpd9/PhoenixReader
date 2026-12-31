@@ -44,9 +44,10 @@ type SynthesizeResult struct {
 // Service synthesizes speech using Microsoft Edge Neural TTS with in-memory LRU caching.
 type Service struct {
 	mu        sync.RWMutex
-	cache     map[string]string // key -> data:audio/mpeg;base64,...
+	dialMu    sync.Mutex // serialize WebSocket requests so prefetch & voice switches never collide
+	cache     map[string]string
 	order     []string
-	clockSkew float64 // seconds offset from Microsoft server Date header
+	clockSkew float64
 }
 
 func NewService() *Service {
@@ -166,16 +167,30 @@ func formatFullVoiceName(voiceID string) string {
 }
 
 func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
+	s.dialMu.Lock()
+	defer s.dialMu.Unlock()
+
 	var lastErr error
-	// Retry once automatically on clock-skew 403 or transient Edge node reset
-	for attempt := 0; attempt < 2; attempt++ {
-		audio, retry, err := s.synthesizeEdgeWSOnce(ctx, text, voiceID, rateStr)
-		if err == nil {
+	// Up to 3 attempts with short backoff to absorb transient Edge node resets or clock-skew 403
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if attempt > 0 {
+			select {
+			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		audio, _, err := s.synthesizeEdgeWSOnce(ctx, text, voiceID, rateStr)
+		if err == nil && len(audio) > 0 {
 			return audio, nil
 		}
-		lastErr = err
-		if !retry && attempt > 0 {
-			return nil, err
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = errors.New("empty audio from Edge TTS")
 		}
 	}
 	return nil, lastErr

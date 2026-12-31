@@ -124,6 +124,7 @@ const ttsIndex = ref(0)
 const ttsActiveEngine = ref<'edge' | 'system'>('edge')
 let ttsAudio: HTMLAudioElement | null = null
 let ttsSessionId = 0
+let ttsPrefetchTimer: number | undefined
 const ttsPrefetchCache = new Map<string, Promise<string>>()
 
 const chapterHighlights = computed(() =>
@@ -560,6 +561,10 @@ function pickDefaultVoiceForBook(voices: TTSVoice[], lang: string): string {
 
 function stopTtsAudioOnly() {
   ttsSessionId++
+  if (ttsPrefetchTimer) {
+    window.clearTimeout(ttsPrefetchTimer)
+    ttsPrefetchTimer = undefined
+  }
   if (ttsAudio) {
     ttsAudio.onended = null
     ttsAudio.onerror = null
@@ -668,11 +673,9 @@ async function playTtsAt(idx: number) {
 
   ttsLoading.value = true
   try {
-    if (idx + 1 < ttsSentences.value.length) {
-      void getOrSynthesizeEdgeAudio(ttsSentences.value[idx + 1].text, ttsVoiceId.value, ttsRate.value).catch(() => {})
-    }
-
-    const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, ttsVoiceId.value, ttsRate.value)
+    const voiceAtStart = ttsVoiceId.value
+    const rateAtStart = ttsRate.value
+    const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, voiceAtStart, rateAtStart)
     if (session !== ttsSessionId || !ttsPlaying.value) return
 
     ttsActiveEngine.value = 'edge'
@@ -688,10 +691,19 @@ async function playTtsAt(idx: number) {
       speakWithSystemTTS(sentence.text, session)
     }
     await ttsAudio.play()
+
+    // Prefetch next paragraph chunk 1.2s AFTER current audio starts playing (zero concurrent spike)
+    if (idx + 1 < ttsSentences.value.length) {
+      const nextText = ttsSentences.value[idx + 1].text
+      ttsPrefetchTimer = window.setTimeout(() => {
+        if (session !== ttsSessionId || !ttsPlaying.value) return
+        void getOrSynthesizeEdgeAudio(nextText, voiceAtStart, rateAtStart).catch(() => {})
+      }, 1200)
+    }
   } catch {
     if (session !== ttsSessionId || !ttsPlaying.value) return
     if (ttsActiveEngine.value !== 'system') {
-      store.showToast('Không kết nối được Edge TTS — chuyển sang giọng Offline Windows')
+      store.showToast('Edge TTS tạm gián đoạn — đọc tạm bằng giọng Offline')
     }
     speakWithSystemTTS(sentence.text, session)
   }
