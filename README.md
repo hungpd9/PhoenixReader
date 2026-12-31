@@ -121,6 +121,6 @@ wails build
 
 ---
 
-## 📄 License
+## 📄 License & Legal
 
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for full details.
+Distributed under the **MIT License**. See [LICENSE](LICENSE), [Privacy Policy](https://hungpd9.github.io/PhoenixReader/privacy), and [Terms of Service](https://hungpd9.github.io/PhoenixReader/terms).

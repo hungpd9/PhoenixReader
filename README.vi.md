@@ -121,6 +121,6 @@ wails build
 
 ---
 
-## 📄 Giấy phép
+## 📄 Giấy phép & Pháp lý
 
-Phát hành theo giấy phép **MIT License**. Xem chi tiết tại [LICENSE](LICENSE).
+Phát hành theo giấy phép **MIT License**. Xem [LICENSE](LICENSE), [Chính sách Quyền riêng tư](https://hungpd9.github.io/PhoenixReader/privacy) và [Điều khoản Sử dụng](https://hungpd9.github.io/PhoenixReader/terms).
