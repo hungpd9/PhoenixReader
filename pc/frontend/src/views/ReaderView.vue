@@ -804,9 +804,9 @@ async function playTtsAt(idx: number) {
     }
     await audio.play()
 
-    // Lookahead pre-buffer: sequentially cache next 2 segments to disk + RAM for gapless playback
+    // Lookahead pre-buffer: sequentially cache next 3 segments (~90s audio cushion) to disk + RAM
     ttsPrefetchTimer = window.setTimeout(async () => {
-      for (const offset of [1, 2]) {
+      for (const offset of [1, 2, 3]) {
         if (session !== ttsSessionId || !ttsPlaying.value) return
         const nextIdx = idx + offset
         if (nextIdx >= ttsSentences.value.length) break
@@ -817,12 +817,35 @@ async function playTtsAt(idx: number) {
           // ignore background prefetch error; foreground play will retry cleanly
         }
       }
-    }, 350)
+    }, 300)
   } catch {
     if (session !== ttsSessionId || !ttsPlaying.value) return
-    ttsLoading.value = false
-    ttsPlaying.value = false
-    store.showToast('Mất kết nối Edge TTS — bấm Play để thử lại hoặc chọn giọng Offline', 4500)
+    // One automatic silent retry before pausing, to absorb brief network blips without stopping playback
+    try {
+      await new Promise((r) => window.setTimeout(r, 400))
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, ttsVoiceId.value, ttsRate.value)
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      ttsActiveEngine.value = 'edge'
+      ttsLoading.value = false
+      const blobUrl = dataUriToBlobUrl(audioDataUri)
+      const audio = new Audio(blobUrl)
+      ttsAudio = audio
+      ttsAudioBlobUrl = blobUrl
+      ttsAudioLoadedIdx = idx
+      ttsAudioLoadedKey = `${ttsVoiceId.value}|${ttsRate.value}`
+      audio.onended = () => {
+        if (session !== ttsSessionId || !ttsPlaying.value) return
+        void advanceTtsSentence()
+      }
+      await audio.play()
+      return
+    } catch {
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      ttsLoading.value = false
+      ttsPlaying.value = false
+      store.showToast('Mất kết nối Edge TTS — bấm Play để thử lại hoặc chọn giọng Offline', 4500)
+    }
   }
 }
 

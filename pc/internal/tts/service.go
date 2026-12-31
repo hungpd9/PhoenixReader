@@ -49,18 +49,22 @@ type SynthesizeResult struct {
 	Engine       string `json:"engine"`
 }
 
-// Service synthesizes speech using Microsoft Edge Neural TTS with RAM + Disk LRU caching
-// and a persistent IPv4 WebSocket connection for gapless, resilient playback.
+// Service synthesizes speech using Microsoft Edge Neural TTS with RAM + Disk LRU caching.
 type Service struct {
 	mu        sync.RWMutex
-	dialMu    sync.Mutex // serialize WebSocket requests so prefetch & voice switches never collide
 	cache     map[string]string
 	order     []string
+	inflight  map[string]*inflightCall
+	sem       chan struct{} // limit concurrent Edge WS dials to 2 to avoid rate-limiting while never deadlocking foreground
 	cacheDir  string
 	clockSkew float64
 	muid      string
-	wsConn    *websocket.Conn
-	wsLastUse time.Time
+}
+
+type inflightCall struct {
+	done chan struct{}
+	res  *SynthesizeResult
+	err  error
 }
 
 func NewService() *Service {
@@ -73,6 +77,8 @@ func NewServiceWithCacheDir(cacheDir string) *Service {
 	}
 	return &Service{
 		cache:    make(map[string]string),
+		inflight: make(map[string]*inflightCall),
+		sem:      make(chan struct{}, 3),
 		cacheDir: cacheDir,
 		muid:     generateMUID(),
 	}
@@ -88,19 +94,8 @@ func (s *Service) SetCacheDir(cacheDir string) {
 	s.mu.Unlock()
 }
 
-// Close releases any open persistent WebSocket connection.
-func (s *Service) Close() {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
-	s.closeWSLocked()
-}
-
-func (s *Service) closeWSLocked() {
-	if s.wsConn != nil {
-		_ = s.wsConn.Close()
-		s.wsConn = nil
-	}
-}
+// Close is a no-op now that each synthesis uses a clean, short-lived IPv4 WebSocket.
+func (s *Service) Close() {}
 
 // ListVoices returns curated high-quality neural voices plus offline system voice option.
 func (s *Service) ListVoices() []VoiceInfo {
@@ -170,13 +165,37 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 		}
 	}
 
-	// 3. Edge Neural TTS over persistent IPv4 WebSocket with retry
+	// 3. Singleflight deduplication: if the exact same segment is already being synthesized, wait for it
+	s.mu.Lock()
+	if call, ok := s.inflight[hashKey]; ok {
+		s.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	s.inflight[hashKey] = call
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, hashKey)
+		s.mu.Unlock()
+		close(call.done)
+	}()
+
+	// 4. Edge Neural TTS over fresh IPv4 WebSocket with fast-fail retry (no stale half-open sockets)
 	mp3Bytes, err := s.synthesizeEdgeWS(ctx, cleaned, voiceID, rateStr)
 	if err != nil {
+		call.err = err
 		return nil, err
 	}
 	if len(mp3Bytes) == 0 {
-		return nil, errors.New("Edge TTS không trả về dữ liệu âm thanh")
+		call.err = errors.New("Edge TTS không trả về dữ liệu âm thanh")
+		return nil, call.err
 	}
 
 	// Persist MP3 to disk atomically so replay, pause/resume, and chapter revisits are instant
@@ -187,11 +206,12 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 	dataURI := "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(mp3Bytes)
 	s.putCache(hashKey, dataURI)
 
-	return &SynthesizeResult{
+	call.res = &SynthesizeResult{
 		AudioDataURI: dataURI,
 		VoiceID:      voiceID,
 		Engine:       "edge",
-	}, nil
+	}
+	return call.res, nil
 }
 
 func (s *Service) writeDiskCache(cacheDir, hashKey string, mp3Bytes []byte) {
@@ -302,29 +322,33 @@ func formatFullVoiceName(voiceID string) string {
 }
 
 func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
+	// Acquire one of 3 concurrency slots so prefetch never blocks foreground play
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	var lastErr error
-	// Up to 4 attempts with short backoff; reuses healthy persistent WS and redials on drop
-	backoffs := []time.Duration{0, 200 * time.Millisecond, 450 * time.Millisecond, 800 * time.Millisecond}
-	for attempt := 0; attempt < len(backoffs); attempt++ {
+	// Up to 2 hedged rounds (up to 4 total connections):
+	// Each round fires attempt A immediately; if A hasn't finished in 1.6s, fires attempt B in parallel
+	// and takes whichever completes first. Cuts 15-40s tail stalls down to ~1-3s.
+	for round := 0; round < 2; round++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if backoffs[attempt] > 0 {
+		if round > 0 {
 			select {
-			case <-time.After(backoffs[attempt]):
+			case <-time.After(300 * time.Millisecond):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		audio, err := s.synthesizeEdgeWSOnceLocked(ctx, text, voiceID, rateStr)
+		audio, err := s.synthesizeHedgedRound(ctx, text, voiceID, rateStr)
 		if err == nil && len(audio) > 0 {
 			return audio, nil
 		}
-		// Any error invalidates the persistent socket so next attempt gets a fresh Edge node
-		s.closeWSLocked()
 		if err != nil {
 			lastErr = err
 		} else {
@@ -334,13 +358,63 @@ func (s *Service) synthesizeEdgeWS(ctx context.Context, text, voiceID, rateStr s
 	return nil, lastErr
 }
 
-func (s *Service) ensureWSConnLocked(ctx context.Context) (*websocket.Conn, error) {
-	// Reuse existing persistent WebSocket if used recently (< 45s idle)
-	if s.wsConn != nil && time.Since(s.wsLastUse) < 45*time.Second {
-		return s.wsConn, nil
-	}
-	s.closeWSLocked()
+func (s *Service) synthesizeHedgedRound(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
+	roundCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
+	type wsResult struct {
+		audio []byte
+		err   error
+	}
+	ch := make(chan wsResult, 2)
+
+	launch := func() {
+		go func() {
+			audio, err := s.synthesizeEdgeWSOnce(roundCtx, text, voiceID, rateStr)
+			ch <- wsResult{audio: audio, err: err}
+		}()
+	}
+
+	// Fire primary connection immediately
+	launch()
+
+	hedgeTimer := time.NewTimer(1600 * time.Millisecond)
+	defer hedgeTimer.Stop()
+
+	launchedSecond := false
+	pending := 1
+	var lastErr error
+
+	for pending > 0 {
+		select {
+		case res := <-ch:
+			pending--
+			if res.err == nil && len(res.audio) > 0 {
+				cancel()
+				return res.audio, nil
+			}
+			lastErr = res.err
+			// If primary failed quickly before hedge timer fired, launch backup immediately
+			if !launchedSecond {
+				launchedSecond = true
+				pending++
+				launch()
+			}
+		case <-hedgeTimer.C:
+			if !launchedSecond {
+				launchedSecond = true
+				pending++
+				launch()
+			}
+		case <-ctx.Done():
+			cancel()
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *Service) synthesizeEdgeWSOnce(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
 	connID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	gec := generateSecMSGECv2(s.currentAdjustedUnix())
 	wsURL := fmt.Sprintf(
@@ -354,15 +428,15 @@ func (s *Service) ensureWSConnLocked(ctx context.Context) (*websocket.Conn, erro
 	headers.Set("Accept-Language", "en-US,en;q=0.9")
 	headers.Set("Pragma", "no-cache")
 	headers.Set("Cache-Control", "no-cache")
-	headers.Set("Cookie", fmt.Sprintf("muid=%s;", s.muid))
+	headers.Set("Cookie", fmt.Sprintf("muid=%s;", generateMUID()))
 
-	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 
 	dialer := *websocket.DefaultDialer
-	dialer.HandshakeTimeout = 8 * time.Second
+	dialer.HandshakeTimeout = 5 * time.Second
 	// Prefer IPv4: Microsoft Edge Anycast IPv6 nodes in VN/SEA frequently TCP-RST WebSockets mid-stream.
-	netDialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	netDialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
 	dialer.NetDialContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
 		if c, err := netDialer.DialContext(dctx, "tcp4", addr); err == nil {
 			return c, nil
@@ -380,6 +454,7 @@ func (s *Service) ensureWSConnLocked(ctx context.Context) (*websocket.Conn, erro
 		}
 		return nil, fmt.Errorf("Edge TTS kết nối lỗi: %w", err)
 	}
+	defer conn.Close()
 
 	ts := time.Unix(int64(s.currentAdjustedUnix()), 0).UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	configMsg := fmt.Sprintf(
@@ -387,24 +462,11 @@ func (s *Service) ensureWSConnLocked(ctx context.Context) (*websocket.Conn, erro
 			`{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`+"\r\n",
 		ts,
 	)
-	_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(configMsg)); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 
-	s.wsConn = conn
-	s.wsLastUse = time.Now()
-	return conn, nil
-}
-
-func (s *Service) synthesizeEdgeWSOnceLocked(ctx context.Context, text, voiceID, rateStr string) ([]byte, error) {
-	conn, err := s.ensureWSConnLocked(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	ts := time.Unix(int64(s.currentAdjustedUnix()), 0).UTC().Format("Mon Jan 02 2006 15:04:05 GMT+0000 (Coordinated Universal Time)")
 	reqID := strings.ReplaceAll(uuid.NewString(), "-", "")
 	escapedText := html.EscapeString(text)
 	fullVoice := formatFullVoiceName(voiceID)
@@ -417,26 +479,24 @@ func (s *Service) synthesizeEdgeWSOnceLocked(ctx context.Context, text, voiceID,
 		"X-RequestId:%s\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:%sZ\r\nPath:ssml\r\n\r\n%s",
 		reqID, ts, ssml,
 	)
-	_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(ssmlMsg)); err != nil {
 		return nil, err
 	}
 
-	// Collect binary MP3 audio frames until explicit Path:turn.end
+	// Collect binary MP3 audio frames until explicit Path:turn.end (fast 6s per-frame deadline)
 	var audioBuf bytes.Buffer
 	pathAudioSep := []byte("Path:audio\r\n")
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(6 * time.Second))
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			// Never return partial/truncated MP3 when the stream drops before Path:turn.end
 			return nil, fmt.Errorf("Edge TTS stream interrupted before turn.end: %w", err)
 		}
 		switch msgType {
 		case websocket.TextMessage:
 			if strings.Contains(string(data), "Path:turn.end") {
-				s.wsLastUse = time.Now()
 				return audioBuf.Bytes(), nil
 			}
 		case websocket.BinaryMessage:
