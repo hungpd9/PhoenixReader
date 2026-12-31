@@ -178,11 +178,11 @@ func (e *piperNativeEngine) ensureDLLLocked(runtimeDir string) error {
 	return nil
 }
 
-func (e *piperNativeEngine) ensureModelLocked(runtimeDir, voiceID, modelPath, tokensPath, espeakDir string) error {
+func (e *piperNativeEngine) ensureModelLocked(runtimeDir, modelKey, modelPath, lexiconPath, tokensPath, espeakDir string) error {
 	if err := e.ensureDLLLocked(runtimeDir); err != nil {
 		return err
 	}
-	if e.ttsHandle != 0 && e.loadedVoiceID == voiceID {
+	if e.ttsHandle != 0 && e.loadedVoiceID == modelKey {
 		return nil
 	}
 	if e.ttsHandle != 0 {
@@ -200,6 +200,7 @@ func (e *piperNativeEngine) ensureModelLocked(runtimeDir, voiceID, modelPath, to
 
 	// Keep Go byte slices alive until SherpaOnnxCreateOfflineTts returns
 	bModel := cStringBytes(filepath.ToSlash(modelPath))
+	bLexicon := cStringBytes(filepath.ToSlash(lexiconPath))
 	bTokens := cStringBytes(filepath.ToSlash(tokensPath))
 	bDataDir := cStringBytes(filepath.ToSlash(espeakDir))
 	bEmpty := cStringBytes("")
@@ -209,7 +210,7 @@ func (e *piperNativeEngine) ensureModelLocked(runtimeDir, voiceID, modelPath, to
 		model: cOfflineTtsModelConfig{
 			vits: cVitsModelConfig{
 				model:       &bModel[0],
-				lexicon:     &bEmpty[0],
+				lexicon:     &bLexicon[0],
 				tokens:      &bTokens[0],
 				dataDir:     &bDataDir[0],
 				noiseScale:  0.667,
@@ -229,22 +230,24 @@ func (e *piperNativeEngine) ensureModelLocked(runtimeDir, voiceID, modelPath, to
 
 	handle, _, callErr := e.procCreate.Call(uintptr(unsafe.Pointer(&cfg)))
 	runtime.KeepAlive(bModel)
+	runtime.KeepAlive(bLexicon)
 	runtime.KeepAlive(bTokens)
 	runtime.KeepAlive(bDataDir)
 	runtime.KeepAlive(bEmpty)
 	runtime.KeepAlive(bProvider)
 
 	if handle == 0 {
-		return fmt.Errorf("khởi tạo Sherpa-ONNX Piper thất bại (%v)", callErr)
+		return fmt.Errorf("khởi tạo Sherpa-ONNX TTS thất bại (%v)", callErr)
 	}
 	e.ttsHandle = handle
-	e.loadedVoiceID = voiceID
+	e.loadedVoiceID = modelKey
 	return nil
 }
 
 func (e *piperNativeEngine) SynthesizeWAV(
 	ctx context.Context,
-	runtimeDir, voiceID, modelPath, tokensPath, espeakDir, text string,
+	runtimeDir, modelKey, modelPath, lexiconPath, tokensPath, espeakDir, text string,
+	sid int32,
 	speed float32,
 ) ([]byte, error) {
 	if ctx.Err() != nil {
@@ -254,7 +257,7 @@ func (e *piperNativeEngine) SynthesizeWAV(
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if err := e.ensureModelLocked(runtimeDir, voiceID, modelPath, tokensPath, espeakDir); err != nil {
+	if err := e.ensureModelLocked(runtimeDir, modelKey, modelPath, lexiconPath, tokensPath, espeakDir); err != nil {
 		return nil, err
 	}
 
@@ -262,7 +265,7 @@ func (e *piperNativeEngine) SynthesizeWAV(
 	genCfg := cGenerationConfig{
 		silenceScale: 0.2,
 		speed:        speed,
-		sid:          0,
+		sid:          sid,
 	}
 
 	// All 5 arguments are pointer-sized integers -> 100% Windows x64 ABI safe with syscall.LazyProc.Call

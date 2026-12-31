@@ -14,18 +14,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
 	sherpaWinRuntimeURL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2"
 	espeakDataZipURL    = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.zip"
 	vietPiperHFBase     = "https://huggingface.co/vnhellboy/vietnamese-piper-voices/resolve/main"
+	maiLinhHFBase       = "https://huggingface.co/beyoru/MaiLinh-TTS-CoreML/resolve/main/Mai%20Linh"
+	vietTinyHFBase      = "https://huggingface.co/anhnq1130/VietTiny-TTS/resolve/main/sherpa-onnx"
 )
 
 // PiperVoiceSpec describes an on-demand downloadable offline neural TTS voice.
 type PiperVoiceSpec struct {
-	ID           string `json:"id"` // e.g. "piper:vi_VN-tramvang-medium"
+	ID           string `json:"id"` // e.g. "piper:viettiny-ngoc_huyen", "piper:mailinh"
 	ModelKey     string `json:"modelKey"`
+	ModelKind    string `json:"modelKind"` // "viettiny" | "piper_json" | "piper_sherpa"
+	SpeakerID    int32  `json:"speakerId"`
 	Name         string `json:"name"`
 	Description  string `json:"description"`
 	Language     string `json:"language"`
@@ -33,6 +38,8 @@ type PiperVoiceSpec struct {
 	OnnxFileName string `json:"onnxFileName"`
 	OnnxURL      string `json:"onnxUrl"`
 	TokensURL    string `json:"tokensUrl"`
+	LexiconURL   string `json:"lexiconUrl"`
+	ConfigURL    string `json:"configUrl"`
 	ApproxSizeMB int    `json:"approxSizeMb"`
 }
 
@@ -52,11 +59,122 @@ type PiperVoiceStatus struct {
 }
 
 var curatedPiperVoices = []PiperVoiceSpec{
+	// --- VietTiny-TTS (6.2 MB shared model, ultra-fast 70x CPU, 24 expressive voices) ---
+	{
+		ID:           "piper:viettiny-ngoc_huyen",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    1,
+		Name:         "Ngọc Huyền (Nữ · VietTiny AI)",
+		Description:  "VietTiny-TTS siêu nhẹ (6 MB dùng chung 6 giọng) — tự nhiên, truyền cảm, đọc được cả Anh-Việt",
+		Language:     "vi",
+		Gender:       "Female",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+	{
+		ID:           "piper:viettiny-hai_dang",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    2,
+		Name:         "Hải Đăng (Nam · VietTiny AI)",
+		Description:  "Giọng nam trẻ trung, rõ chữ, hợp đọc truyện hiện đại & khoa huyễn (dùng chung gói 6 MB)",
+		Language:     "vi",
+		Gender:       "Male",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+	{
+		ID:           "piper:viettiny-truc_ly",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    0,
+		Name:         "Trúc Ly (Nữ · VietTiny AI)",
+		Description:  "Giọng nữ dịu dàng, nhịp đọc tự nhiên (dùng chung gói 6 MB)",
+		Language:     "vi",
+		Gender:       "Female",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+	{
+		ID:           "piper:viettiny-quang_son",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    3,
+		Name:         "Quang Sơn (Nam trầm · VietTiny AI)",
+		Description:  "Giọng nam trầm ổn kể chuyện kiếm hiệp / tiên hiệp (dùng chung gói 6 MB)",
+		Language:     "vi",
+		Gender:       "Male",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+	{
+		ID:           "piper:viettiny-mai_anh",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    9,
+		Name:         "Mai Anh (Nữ · VietTiny AI)",
+		Description:  "Giọng nữ trong trẻo, dễ nghe khi nghe truyện dài (dùng chung gói 6 MB)",
+		Language:     "vi",
+		Gender:       "Female",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+	{
+		ID:           "piper:viettiny-thai_son",
+		ModelKey:     "viettiny-sherpa",
+		ModelKind:    "viettiny",
+		SpeakerID:    5,
+		Name:         "Thái Sơn (Nam · VietTiny AI)",
+		Description:  "Giọng nam mạnh mẽ, giàu biểu cảm (dùng chung gói 6 MB)",
+		Language:     "vi",
+		Gender:       "Male",
+		OnnxFileName: "model.onnx",
+		OnnxURL:      vietTinyHFBase + "/model.onnx",
+		TokensURL:    vietTinyHFBase + "/tokens.txt",
+		LexiconURL:   vietTinyHFBase + "/lexicon.txt",
+		ApproxSizeMB: 7,
+	},
+
+	// --- Mai Linh (Piper VITS chuẩn từ beyoru/MaiLinh-TTS-CoreML) ---
+	{
+		ID:           "piper:mailinh",
+		ModelKey:     "mailinh",
+		ModelKind:    "piper_json",
+		SpeakerID:    0,
+		Name:         "Mai Linh (Nữ · Piper VITS)",
+		Description:  "Giọng nữ Việt tự nhiên chất lượng cao (beyoru/MaiLinh-TTS), chạy 100% offline",
+		Language:     "vi",
+		Gender:       "Female",
+		OnnxFileName: "mailinh250626.onnx",
+		OnnxURL:      maiLinhHFBase + "/mailinh250626.onnx",
+		ConfigURL:    maiLinhHFBase + "/mailinh250626.onnx.json",
+		ApproxSizeMB: 63,
+	},
+
+	// --- Vietnamese Piper Voices (vnhellboy) ---
 	{
 		ID:           "piper:vi_VN-tramvang-medium",
 		ModelKey:     "vi_VN-tramvang-medium",
-		Name:         "Trầm Vang (Nam kể chuyện · Offline AI)",
-		Description:  "Giọng nam miền Bắc trầm vang, chuyên đọc truyện 100% offline",
+		ModelKind:    "piper_sherpa",
+		SpeakerID:    0,
+		Name:         "Trầm Vang (Nam kể chuyện · Piper)",
+		Description:  "Giọng nam miền Bắc trầm vang, thiết kế riêng để đọc truyện offline",
 		Language:     "vi",
 		Gender:       "Male",
 		OnnxFileName: "vi_VN-tramvang-medium.onnx",
@@ -67,7 +185,9 @@ var curatedPiperVoices = []PiperVoiceSpec{
 	{
 		ID:           "piper:vi_VN-diemdam-medium",
 		ModelKey:     "vi_VN-diemdam-medium",
-		Name:         "Điềm Đạm (Nam ấm áp · Offline AI)",
+		ModelKind:    "piper_sherpa",
+		SpeakerID:    0,
+		Name:         "Điềm Đạm (Nam ấm áp · Piper)",
 		Description:  "Giọng nam miền Bắc điềm đạm, nhẹ nhàng, dễ nghe khi thư giãn",
 		Language:     "vi",
 		Gender:       "Male",
@@ -79,7 +199,9 @@ var curatedPiperVoices = []PiperVoiceSpec{
 	{
 		ID:           "piper:vi_VN-altotram-medium",
 		ModelKey:     "vi_VN-altotram-medium",
-		Name:         "Alto Trầm (Nữ ấm · Offline AI)",
+		ModelKind:    "piper_sherpa",
+		SpeakerID:    0,
+		Name:         "Alto Trầm (Nữ ấm · Piper)",
 		Description:  "Giọng nữ miền Bắc tông trầm ấm, không chói tai khi nghe lâu",
 		Language:     "vi",
 		Gender:       "Female",
@@ -100,11 +222,13 @@ type piperDownloadState struct {
 // PiperManager manages on-demand downloads of sherpa-onnx runtime, espeak-ng-data,
 // Piper VITS voice models, and hosts the native offline TTS engine.
 type PiperManager struct {
-	mu      sync.RWMutex
-	baseDir string
-	states  map[string]*piperDownloadState
-	engine  *piperNativeEngine
-	client  *http.Client
+	mu             sync.RWMutex
+	baseDir        string
+	states         map[string]*piperDownloadState
+	engine         *piperNativeEngine
+	client         *http.Client
+	vietTinyLex    map[string]string
+	vietTinyTokens map[rune]int
 }
 
 func NewPiperManager(baseDir string) *PiperManager {
@@ -171,13 +295,20 @@ func (m *PiperManager) isEspeakReady() bool {
 }
 
 func (m *PiperManager) isVoiceInstalled(spec PiperVoiceSpec) bool {
-	if !m.isRuntimeReady() || !m.isEspeakReady() {
+	if !m.isRuntimeReady() {
 		return false
 	}
 	vdir := m.voiceDir(spec)
 	onnxInfo, err1 := os.Stat(filepath.Join(vdir, spec.OnnxFileName))
 	tokInfo, err2 := os.Stat(filepath.Join(vdir, "tokens.txt"))
-	return err1 == nil && onnxInfo.Size() > 1_000_000 && err2 == nil && tokInfo.Size() > 0
+	if err1 != nil || onnxInfo.Size() < 1_000_000 || err2 != nil || tokInfo.Size() == 0 {
+		return false
+	}
+	if spec.ModelKind == "viettiny" {
+		lexInfo, err3 := os.Stat(filepath.Join(vdir, "lexicon.txt"))
+		return err3 == nil && lexInfo.Size() > 0
+	}
+	return m.isEspeakReady()
 }
 
 func findPiperSpec(voiceID string) (PiperVoiceSpec, bool) {
@@ -280,8 +411,8 @@ func (m *PiperManager) DownloadVoice(ctx context.Context, voiceID string) error 
 		}
 	}
 
-	// 2. Download espeak-ng-data (~9 MB) once
-	if !m.isEspeakReady() {
+	// 2. Download espeak-ng-data (~9 MB) once for Piper VITS models (VietTiny uses lexicon.txt instead)
+	if spec.ModelKind != "viettiny" && !m.isEspeakReady() {
 		m.setDownloadState(spec.ID, true, 22, "Đang tải dữ liệu phát âm eSpeak-NG (~9 MB)...", "")
 		if err := m.downloadAndExtractEspeak(ctx, func(pct int) {
 			m.setDownloadState(spec.ID, true, 22+(pct*13/100), "Đang tải dữ liệu phát âm eSpeak-NG...", "")
@@ -290,35 +421,76 @@ func (m *PiperManager) DownloadVoice(ctx context.Context, voiceID string) error 
 		}
 	}
 
-	// 3. Download tokens.txt + model .onnx (~63 MB)
+	// 3. Download model assets according to ModelKind
 	vdir := m.voiceDir(spec)
 	if err := os.MkdirAll(vdir, 0o755); err != nil {
 		return fail(err)
 	}
 
-	m.setDownloadState(spec.ID, true, 36, "Đang tải bảng ký tự (tokens.txt)...", "")
-	if err := m.downloadFile(ctx, spec.TokensURL, filepath.Join(vdir, "tokens.txt"), nil); err != nil {
-		return fail(fmt.Errorf("tải tokens.txt lỗi: %w", err))
-	}
+	onnxPath := filepath.Join(vdir, spec.OnnxFileName)
+	tokensPath := filepath.Join(vdir, "tokens.txt")
 
-	m.setDownloadState(spec.ID, true, 40, fmt.Sprintf("Đang tải giọng %s (~%d MB)...", spec.Name, spec.ApproxSizeMB), "")
-	if err := m.downloadFile(ctx, spec.OnnxURL, filepath.Join(vdir, spec.OnnxFileName), func(pct int) {
-		m.setDownloadState(spec.ID, true, 40+(pct*59/100), fmt.Sprintf("Đang tải giọng (%d%%)...", pct), "")
-	}); err != nil {
-		return fail(fmt.Errorf("tải model ONNX lỗi: %w", err))
+	switch spec.ModelKind {
+	case "viettiny":
+		m.setDownloadState(spec.ID, true, 30, "Đang tải từ điển phát âm VietTiny...", "")
+		if err := m.downloadFile(ctx, spec.TokensURL, tokensPath, nil); err != nil {
+			return fail(fmt.Errorf("tải tokens.txt lỗi: %w", err))
+		}
+		if err := m.downloadFile(ctx, spec.LexiconURL, filepath.Join(vdir, "lexicon.txt"), nil); err != nil {
+			return fail(fmt.Errorf("tải lexicon.txt lỗi: %w", err))
+		}
+		m.setDownloadState(spec.ID, true, 45, "Đang tải model VietTiny (~6.2 MB)...", "")
+		if err := m.downloadFile(ctx, spec.OnnxURL, onnxPath, func(pct int) {
+			m.setDownloadState(spec.ID, true, 45+(pct*54/100), fmt.Sprintf("Đang tải VietTiny (%d%%)...", pct), "")
+		}); err != nil {
+			return fail(fmt.Errorf("tải model VietTiny lỗi: %w", err))
+		}
+
+	case "piper_json":
+		jsonPath := onnxPath + ".json"
+		m.setDownloadState(spec.ID, true, 36, "Đang tải cấu hình giọng (.onnx.json)...", "")
+		if err := m.downloadFile(ctx, spec.ConfigURL, jsonPath, nil); err != nil {
+			return fail(fmt.Errorf("tải .onnx.json lỗi: %w", err))
+		}
+		sr, espeakVoice, nSpk, err := GenerateTokensFromPiperJSON(jsonPath, tokensPath)
+		if err != nil {
+			return fail(fmt.Errorf("tạo tokens.txt lỗi: %w", err))
+		}
+		m.setDownloadState(spec.ID, true, 40, fmt.Sprintf("Đang tải giọng %s (~%d MB)...", spec.Name, spec.ApproxSizeMB), "")
+		if err := m.downloadFile(ctx, spec.OnnxURL, onnxPath, func(pct int) {
+			m.setDownloadState(spec.ID, true, 40+(pct*56/100), fmt.Sprintf("Đang tải giọng (%d%%)...", pct), "")
+		}); err != nil {
+			return fail(fmt.Errorf("tải model ONNX lỗi: %w", err))
+		}
+		m.setDownloadState(spec.ID, true, 97, "Đang gắn metadata Sherpa-ONNX...", "")
+		if err := EnsurePiperONNXMetadata(onnxPath, sr, espeakVoice, nSpk); err != nil {
+			return fail(fmt.Errorf("gắn metadata ONNX lỗi: %w", err))
+		}
+
+	default: // "piper_sherpa"
+		m.setDownloadState(spec.ID, true, 36, "Đang tải bảng ký tự (tokens.txt)...", "")
+		if err := m.downloadFile(ctx, spec.TokensURL, tokensPath, nil); err != nil {
+			return fail(fmt.Errorf("tải tokens.txt lỗi: %w", err))
+		}
+		m.setDownloadState(spec.ID, true, 40, fmt.Sprintf("Đang tải giọng %s (~%d MB)...", spec.Name, spec.ApproxSizeMB), "")
+		if err := m.downloadFile(ctx, spec.OnnxURL, onnxPath, func(pct int) {
+			m.setDownloadState(spec.ID, true, 40+(pct*59/100), fmt.Sprintf("Đang tải giọng (%d%%)...", pct), "")
+		}); err != nil {
+			return fail(fmt.Errorf("tải model ONNX lỗi: %w", err))
+		}
 	}
 
 	m.setDownloadState(spec.ID, false, 100, "Đã cài đặt", "")
 	return nil
 }
 
-// DeleteVoice removes a downloaded Piper voice model from disk.
+// DeleteVoice removes a downloaded voice model from disk.
 func (m *PiperManager) DeleteVoice(voiceID string) error {
 	spec, ok := findPiperSpec(voiceID)
 	if !ok {
-		return fmt.Errorf("không tìm thấy giọng Piper %q", voiceID)
+		return fmt.Errorf("không tìm thấy giọng %q", voiceID)
 	}
-	m.engine.ReleaseIfVoice(spec.ID)
+	m.engine.ReleaseIfVoice(spec.ModelKey)
 	if err := os.RemoveAll(m.voiceDir(spec)); err != nil {
 		return err
 	}
@@ -330,7 +502,7 @@ func (m *PiperManager) DeleteVoice(voiceID string) error {
 func (m *PiperManager) SynthesizeWAV(ctx context.Context, text, voiceID string, rate float64) ([]byte, error) {
 	spec, ok := findPiperSpec(voiceID)
 	if !ok {
-		return nil, fmt.Errorf("giọng Piper không hợp lệ: %s", voiceID)
+		return nil, fmt.Errorf("giọng offline không hợp lệ: %s", voiceID)
 	}
 	if !m.isVoiceInstalled(spec) {
 		return nil, fmt.Errorf("giọng %s chưa được tải — hãy mở Cài đặt → Giọng đọc Offline để tải", spec.Name)
@@ -345,16 +517,169 @@ func (m *PiperManager) SynthesizeWAV(ctx context.Context, text, voiceID string, 
 		rate = 2.2
 	}
 	vdir := m.voiceDir(spec)
+	lexiconPath := ""
+	espeakDir := m.espeakDir()
+	inputText := normalized
+	if spec.ModelKind == "viettiny" {
+		// Convert Vietnamese/English words to IPA via VietTiny's 108k-word lexicon.txt,
+		// then encode IPA runes into pure-ASCII p<id> tokens matched by lexicon_sherpa.txt
+		// so sherpa-onnx v1.13.8 resolves every single token ID with 0% OOV.
+		lex, tokMap, sherpaLexPath, err := m.ensureVietTinyAssets(vdir)
+		if err != nil {
+			return nil, fmt.Errorf("nạp từ điển VietTiny lỗi: %w", err)
+		}
+		ipa := textToVietTinyIPA(normalized, lex)
+		inputText = encodeIPAToSherpaKeys(ipa, tokMap)
+		if inputText == "" {
+			return nil, errors.New("không chuyển được văn bản sang âm vị VietTiny")
+		}
+		lexiconPath = sherpaLexPath
+		espeakDir = ""
+	}
 	return m.engine.SynthesizeWAV(
 		ctx,
 		m.runtimeDir(),
-		spec.ID,
+		spec.ModelKey,
 		filepath.Join(vdir, spec.OnnxFileName),
+		lexiconPath,
 		filepath.Join(vdir, "tokens.txt"),
-		m.espeakDir(),
-		normalized,
+		espeakDir,
+		inputText,
+		spec.SpeakerID,
 		float32(rate),
 	)
+}
+
+func (m *PiperManager) ensureVietTinyAssets(vdir string) (map[string]string, map[rune]int, string, error) {
+	sherpaLexPath := filepath.Join(vdir, "lexicon_sherpa.txt")
+
+	m.mu.RLock()
+	if len(m.vietTinyLex) > 0 && len(m.vietTinyTokens) > 0 {
+		if _, err := os.Stat(sherpaLexPath); err == nil {
+			lex, toks := m.vietTinyLex, m.vietTinyTokens
+			m.mu.RUnlock()
+			return lex, toks, sherpaLexPath, nil
+		}
+	}
+	m.mu.RUnlock()
+
+	// 1. Parse tokens.txt -> map[rune]int & generate 2KB ASCII-keyed lexicon_sherpa.txt
+	tokRaw, err := os.ReadFile(filepath.Join(vdir, "tokens.txt"))
+	if err != nil {
+		return nil, nil, "", err
+	}
+	toks := make(map[rune]int, 256)
+	var lexOut strings.Builder
+	for _, line := range strings.Split(string(tokRaw), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		lastSpace := strings.LastIndexByte(line, ' ')
+		if lastSpace <= 0 {
+			continue
+		}
+		sym := line[:lastSpace]
+		idStr := strings.TrimSpace(line[lastSpace+1:])
+		var id int
+		if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
+			continue
+		}
+		runes := []rune(sym)
+		if len(runes) != 1 {
+			continue
+		}
+		r := runes[0]
+		toks[r] = id
+		if r != ' ' {
+			fmt.Fprintf(&lexOut, "p%d %s\n", id, sym)
+		}
+	}
+	if err := os.WriteFile(sherpaLexPath, []byte(lexOut.String()), 0o644); err != nil {
+		return nil, nil, "", err
+	}
+
+	// 2. Parse VietTiny's 108k-word lexicon.txt ("word || ipa")
+	raw, err := os.ReadFile(filepath.Join(vdir, "lexicon.txt"))
+	if err != nil {
+		return nil, nil, "", err
+	}
+	lex := make(map[string]string, 110000)
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		idx := strings.Index(line, " || ")
+		if idx <= 0 {
+			continue
+		}
+		word := strings.TrimSpace(line[:idx])
+		ipa := strings.TrimSpace(line[idx+4:])
+		if word != "" && ipa != "" {
+			lex[word] = ipa
+		}
+	}
+
+	m.mu.Lock()
+	m.vietTinyLex = lex
+	m.vietTinyTokens = toks
+	m.mu.Unlock()
+	return lex, toks, sherpaLexPath, nil
+}
+
+func encodeIPAToSherpaKeys(ipa string, tokMap map[rune]int) string {
+	var parts []string
+	for _, r := range ipa {
+		if r == ' ' {
+			// Preserve natural word pause via space token or punctuation
+			continue
+		}
+		if r == ',' || r == '.' || r == '!' || r == '?' || r == ';' || r == ':' {
+			parts = append(parts, string(r))
+			continue
+		}
+		if id, ok := tokMap[r]; ok {
+			parts = append(parts, fmt.Sprintf("p%d", id))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func textToVietTinyIPA(text string, lex map[string]string) string {
+	var out strings.Builder
+	out.Grow(len(text) * 2)
+
+	var wordBuf strings.Builder
+	flushWord := func() {
+		if wordBuf.Len() == 0 {
+			return
+		}
+		w := strings.ToLower(wordBuf.String())
+		wordBuf.Reset()
+		if ipa, ok := lex[w]; ok {
+			if out.Len() > 0 {
+				out.WriteByte(' ')
+			}
+			out.WriteString(ipa)
+		}
+	}
+
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			wordBuf.WriteRune(r)
+			continue
+		}
+		flushWord()
+		switch r {
+		case ',', '.', '!', '?', ';', ':':
+			out.WriteRune(r)
+		case '\n':
+			out.WriteByte('.')
+		}
+	}
+	flushWord()
+	return strings.TrimSpace(out.String())
 }
 
 func (m *PiperManager) downloadFile(ctx context.Context, url, destPath string, onProgress func(pct int)) error {

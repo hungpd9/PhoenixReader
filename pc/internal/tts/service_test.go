@@ -98,3 +98,52 @@ func TestLivePiperOfflineSynthesis(t *testing.T) {
 	}
 	t.Logf("Piper synth #2 (warm RAM model): %d bytes WAV in %v", len(wav2), time.Since(t2))
 }
+
+func TestLiveMaiLinhAndVietTiny(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skip live download/synthesis test in -short mode")
+	}
+	appData := filepath.Join(os.TempDir(), "phoenixreader_piper_test")
+	mgr := NewPiperManager(appData)
+	defer mgr.Close()
+
+	ctx := context.Background()
+
+	// 1. Test VietTiny-TTS (6.2 MB shared model, 24 voices)
+	t0 := time.Now()
+	if err := mgr.DownloadVoice(ctx, "piper:viettiny-ngoc_huyen"); err != nil {
+		t.Fatalf("Download VietTiny failed: %v", err)
+	}
+	t.Logf("Downloaded VietTiny-TTS in %v", time.Since(t0))
+
+	t1 := time.Now()
+	wavVT1, err := mgr.SynthesizeWAV(ctx, "Xin chào PhoenixReader, đây là giọng Ngọc Huyền từ VietTiny.", "piper:viettiny-ngoc_huyen", 1.0)
+	if err != nil {
+		t.Errorf("VietTiny Ngọc Huyền synth FAILED: %v", err)
+	} else {
+		t.Logf("VietTiny Ngọc Huyền PASS: %d bytes WAV in %v", len(wavVT1), time.Since(t1))
+	}
+
+	t2 := time.Now()
+	wavVT2, err := mgr.SynthesizeWAV(ctx, "Chương IV: Ánh chiều tà dần buông, Linton nằm trên bãi cỏ trước nhà.", "piper:viettiny-hai_dang", 1.15)
+	if err != nil {
+		t.Errorf("VietTiny Hải Đăng synth FAILED: %v", err)
+	} else {
+		t.Logf("VietTiny Hải Đăng (warm switch) PASS: %d bytes WAV in %v", len(wavVT2), time.Since(t2))
+	}
+
+	// 2. Test Mai Linh (raw Piper .onnx + .onnx.json with auto metadata patch)
+	t3 := time.Now()
+	if err := mgr.DownloadVoice(ctx, "piper:mailinh"); err != nil {
+		t.Fatalf("Download Mai Linh failed: %v", err)
+	}
+	t.Logf("Downloaded Mai Linh in %v", time.Since(t3))
+
+	t4 := time.Now()
+	wavML, err := mgr.SynthesizeWAV(ctx, "Chương IV: Ánh chiều tà dần buông, Linton nằm trên bãi cỏ trước nhà.", "piper:mailinh", 1.05)
+	if err != nil {
+		t.Errorf("Mai Linh synth FAILED: %v", err)
+	} else {
+		t.Logf("Mai Linh PASS: %d bytes WAV in %v", len(wavML), time.Since(t4))
+	}
+}
