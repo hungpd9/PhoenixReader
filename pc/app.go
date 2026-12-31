@@ -507,6 +507,11 @@ func (a *App) CreateBookShareLink(hash string, ttlHours int) (*syncengine.ShareL
 	return a.currentSync().CreateBookShareLink(ctx, hash, ttlHours)
 }
 
+func (a *App) GeneratePairingQR(includeToken bool) (*syncengine.PairingQRResult, error) {
+	settings, _ := a.currentLib().GetReaderSettings()
+	return a.currentSync().GeneratePairingQR(includeToken, settings)
+}
+
 // --- Settings ---
 
 func (a *App) GetReaderSettings() (db.ReaderSettings, error) {

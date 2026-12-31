@@ -58,6 +58,10 @@ export function ExportNotesMarkdownDialog(arg1) {
   return window['go']['main']['App']['ExportNotesMarkdownDialog'](arg1);
 }
 
+export function GeneratePairingQR(arg1) {
+  return window['go']['main']['App']['GeneratePairingQR'](arg1);
+}
+
 export function GetBookDetails(arg1) {
   return window['go']['main']['App']['GetBookDetails'](arg1);
 }

@@ -36,6 +36,8 @@ export function ExportBookDialog(arg1:string):Promise<string>;
 
 export function ExportNotesMarkdownDialog(arg1:string):Promise<string>;
 
+export function GeneratePairingQR(arg1:boolean):Promise<syncengine.PairingQRResult>;
+
 export function GetBookDetails(arg1:string):Promise<db.Book>;
 
 export function GetChapter(arg1:string,arg2:number):Promise<epub.ChapterContent>;

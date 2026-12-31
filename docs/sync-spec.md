@@ -178,3 +178,33 @@ Khi hợp nhất bản ghi **Local (`L`)** và **Remote (`R`)**:
   - Sách vừa đọc xong lập tức lên **Top 1**.
   - Các sách mới import nằm ngay kế tiếp theo thời gian thêm mới nhất.
 - Các chế độ sắp xếp tùy chọn: `last_read` · `added_at` · `title` · `author` · `progress`.
+
+---
+
+## 7. Giao thức Ghép nối PC → Android qua Mã QR (QR Sync Pairing v1)
+
+Để thiết bị Android kết nối Cloud ngay lập tức mà không phải nhập tay `Client ID` / `Client Secret` / đăng nhập lại:
+
+- **Định dạng chuỗi mã hóa trong QR:**
+  ```text
+  phoenixreader://pair?v=1&d=<base64url-json>
+  ```
+- **Payload JSON bên trong `d`:**
+  ```json
+  {
+    "v": 1,
+    "provider": "gdrive",
+    "clientId": "xxxx.apps.googleusercontent.com",
+    "clientSecret": "GOCSPX-...",
+    "refreshToken": "1//0e...",
+    "accountEmail": "user@gmail.com",
+    "theme": "dark",
+    "fontFamily": "inter",
+    "fontSize": 18
+  }
+  ```
+- **Bảo mật:**
+  - Mã QR được tạo **100% cục bộ (offline)** trên PC, không gửi qua bất kỳ server nào.
+  - Tự động ẩn trên màn hình PC sau **60 giây** và cho phép chọn chế độ chỉ gửi `clientId` (không kèm `refreshToken`) nếu muốn đăng nhập lại trên Android.
+  - Khi Android quét mã, nếu có `refreshToken`, app đổi trực tiếp sang `access_token` mới và chạy `SyncAll()` ngay lập tức.
+

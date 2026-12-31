@@ -9,6 +9,7 @@ import type {
   Highlight,
   ListBooksFilter,
   OpenBookPayload,
+  PairingQRResult,
   ProgressUpdate,
   ReaderSettings,
   ReadingHistoryEntry,
@@ -59,6 +60,7 @@ interface WailsAppBindings {
   UploadBookToCloud(hash: string): Promise<boolean>
   DownloadBookFromCloud(hash: string): Promise<void>
   CreateBookShareLink(hash: string, ttlHours: number): Promise<ShareLinkResult>
+  GeneratePairingQR(includeToken: boolean): Promise<PairingQRResult>
 }
 
 interface WailsRuntime {
@@ -128,6 +130,7 @@ export const api = {
   downloadBookFromCloud: (hash: string) => getApp().DownloadBookFromCloud(hash),
   createBookShareLink: (hash: string, ttlHours: number) =>
     getApp().CreateBookShareLink(hash, ttlHours),
+  generatePairingQR: (includeToken: boolean) => getApp().GeneratePairingQR(includeToken),
 }
 
 export const windowControls = {

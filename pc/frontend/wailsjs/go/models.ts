@@ -722,6 +722,26 @@ export namespace storage {
 
 export namespace syncengine {
 	
+	export class PairingQRResult {
+	    pngDataUri: string;
+	    deepLink: string;
+	    provider: string;
+	    accountEmail: string;
+	    includeToken: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PairingQRResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pngDataUri = source["pngDataUri"];
+	        this.deepLink = source["deepLink"];
+	        this.provider = source["provider"];
+	        this.accountEmail = source["accountEmail"];
+	        this.includeToken = source["includeToken"];
+	    }
+	}
 	export class ShareLinkResult {
 	    url: string;
 	    expiresAt: number;

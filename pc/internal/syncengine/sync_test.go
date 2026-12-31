@@ -177,4 +177,17 @@ func TestMergeAndFullSyncCycle(t *testing.T) {
 	if err != nil || !strings.Contains(share.URL, "hash_local.epub") {
 		t.Fatalf("CreateBookShareLink failed: %+v (%v)", share, err)
 	}
+
+	// 4. QR Sync Pairing payload generation
+	_ = eng.tokens.Save(&AuthConfig{
+		Provider:     "gdrive",
+		ClientID:     "test-client-id",
+		ClientSecret: "test-secret",
+		RefreshToken: "1//mock-refresh-token",
+		AccountEmail: "reader@example.com",
+	})
+	qrRes, err := eng.GeneratePairingQR(true, db.DefaultReaderSettings())
+	if err != nil || !strings.HasPrefix(qrRes.PNGDataURI, "data:image/png;base64,") || !strings.HasPrefix(qrRes.DeepLink, "phoenixreader://pair?v=1&d=") {
+		t.Fatalf("GeneratePairingQR failed: %+v (%v)", qrRes, err)
+	}
 }

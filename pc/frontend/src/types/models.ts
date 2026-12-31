@@ -283,3 +283,11 @@ export interface ShareLinkResult {
   fileId: string
   note?: string
 }
+
+export interface PairingQRResult {
+  pngDataUri: string
+  deepLink: string
+  provider: string
+  accountEmail: string
+  includeToken: boolean
+}

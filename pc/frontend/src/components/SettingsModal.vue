@@ -12,13 +12,15 @@ import {
   Image as ImageIcon,
   Loader2,
   Package,
+  QrCode,
   RefreshCw,
+  ShieldAlert,
   X,
 } from 'lucide-vue-next'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/bridge'
 import { useAppStore } from '../stores/appStore'
-import type { StorageInfo, SyncStatus } from '../types/models'
+import type { PairingQRResult, StorageInfo, SyncStatus } from '../types/models'
 
 const props = defineProps<{
   initialTab?: 'storage' | 'cloud'
@@ -43,6 +45,13 @@ const clientSecretInput = ref('')
 const connectingCloud = ref(false)
 const syncingNow = ref(false)
 const copiedRedirect = ref(false)
+
+// QR Sync Pairing state (PC -> Android)
+const qrModalOpen = ref(false)
+const qrIncludeToken = ref(true)
+const qrResult = ref<PairingQRResult | null>(null)
+const qrSecondsLeft = ref(60)
+let qrTimer: number | undefined
 
 const modeBadge = computed(() => {
   switch (info.value?.mode) {
@@ -195,8 +204,49 @@ function formatSyncTime(ts: number): string {
   return new Date(ts).toLocaleString('vi-VN')
 }
 
+function stopQrTimer() {
+  if (qrTimer) {
+    window.clearInterval(qrTimer)
+    qrTimer = undefined
+  }
+}
+
+function closeQrModal() {
+  stopQrTimer()
+  qrModalOpen.value = false
+  qrResult.value = null
+}
+
+async function openQrPairing() {
+  try {
+    qrResult.value = await api.generatePairingQR(qrIncludeToken.value)
+    qrModalOpen.value = true
+    qrSecondsLeft.value = 60
+    stopQrTimer()
+    qrTimer = window.setInterval(() => {
+      qrSecondsLeft.value--
+      if (qrSecondsLeft.value <= 0) {
+        closeQrModal()
+      }
+    }, 1000)
+  } catch (err) {
+    store.showToast(`Không tạo được mã QR: ${String(err)}`, 3600)
+  }
+}
+
+async function toggleQrIncludeToken() {
+  qrIncludeToken.value = !qrIncludeToken.value
+  if (qrModalOpen.value) {
+    await openQrPairing()
+  }
+}
+
 onMounted(() => {
   void Promise.all([refreshInfo(), refreshSyncStatus()])
+})
+
+onBeforeUnmount(() => {
+  stopQrTimer()
 })
 </script>
 
@@ -430,15 +480,25 @@ onMounted(() => {
             Lỗi gần nhất: {{ syncStatus.lastError }}
           </p>
 
-          <button
-            class="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-[13px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
-            :disabled="syncingNow"
-            @click="runSyncNow"
-          >
-            <Loader2 v-if="syncingNow" class="h-4 w-4 animate-spin" />
-            <RefreshCw v-else class="h-4 w-4" />
-            <span>{{ syncingNow ? 'Đang đồng bộ thư viện & ghi chú...' : 'Đồng bộ ngay' }}</span>
-          </button>
+          <div class="grid grid-cols-2 gap-2.5">
+            <button
+              class="flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-[13px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
+              :disabled="syncingNow"
+              @click="runSyncNow"
+            >
+              <Loader2 v-if="syncingNow" class="h-4 w-4 animate-spin" />
+              <RefreshCw v-else class="h-4 w-4" />
+              <span>{{ syncingNow ? 'Đang đồng bộ...' : 'Đồng bộ ngay' }}</span>
+            </button>
+
+            <button
+              class="flex items-center justify-center gap-2 rounded-xl bg-white/10 py-2.5 text-[13px] font-medium text-white transition hover:bg-white/16"
+              @click="openQrPairing"
+            >
+              <QrCode class="h-4 w-4 text-amber-300" />
+              <span>Ghép nối Android (QR)</span>
+            </button>
+          </div>
         </div>
 
         <!-- Disconnected: OAuth 2.0 PKCE Setup Form -->
@@ -523,6 +583,52 @@ onMounted(() => {
           <p class="text-[11.5px] leading-relaxed text-zinc-500">
             Dữ liệu đồng bộ trực tiếp vào thư mục <code class="text-zinc-300">/PhoenixReader/</code> trên Cloud cá nhân của bạn — không qua bất kỳ máy chủ trung gian nào. Khi import hoặc mở sách, app tự kiểm tra và đẩy sách chưa có lên Cloud theo SHA-256.
           </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- QR Sync Pairing Modal (PC -> Android) -->
+    <div
+      v-if="qrModalOpen && qrResult"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      @click="closeQrModal"
+    >
+      <div
+        class="w-full max-w-sm rounded-2xl border border-white/10 bg-[#232327] p-5 text-center text-[#e8e8ea] shadow-2xl"
+        @click.stop
+      >
+        <div class="flex items-center justify-between">
+          <h3 class="text-[14.5px] font-semibold">Ghép nối Android bằng mã QR</h3>
+          <button class="rounded-md p-1 text-zinc-400 hover:text-white" @click="closeQrModal">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <p class="mt-1 text-[12px] text-zinc-400">
+          Mở PhoenixReader trên Android → quét mã này để nhận cấu hình Cloud tự động.
+        </p>
+
+        <div class="mx-auto mt-4 inline-block rounded-2xl bg-white p-3 shadow-lg">
+          <img :src="qrResult.pngDataUri" alt="PhoenixReader QR Sync" class="h-56 w-56" />
+        </div>
+
+        <p class="mt-2.5 text-[11.5px] tabular-nums text-amber-300">
+          Tự động ẩn sau {{ qrSecondsLeft }}s để bảo vệ tài khoản
+        </p>
+
+        <label class="mt-3 flex cursor-pointer items-center justify-center gap-2 text-[12px] text-zinc-300">
+          <input
+            type="checkbox"
+            :checked="qrIncludeToken"
+            class="accent-blue-500"
+            @change="toggleQrIncludeToken"
+          />
+          <span>Kèm Refresh Token (đăng nhập tức thì, không cần bấm lại Google)</span>
+        </label>
+
+        <div class="mt-3 flex items-start gap-2 rounded-xl bg-amber-500/10 p-2.5 text-left text-[11px] text-amber-200/90">
+          <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>Mã QR được tạo hoàn toàn offline trên máy bạn. Không chia sẻ ảnh chụp mã QR này cho người khác.</span>
         </div>
       </div>
     </div>
