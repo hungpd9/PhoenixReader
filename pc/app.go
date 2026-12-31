@@ -68,7 +68,7 @@ func NewApp() (*App, error) {
 		exeDir:      exeDir,
 		defaultDir:  defaultDir,
 		translator:  translate.NewService(),
-		ttsSvc:      tts.NewService(),
+		ttsSvc:      tts.NewServiceWithCacheDir(filepath.Join(svc.DataDir(), "tts_cache")),
 	}, nil
 }
 
@@ -91,6 +91,9 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(_ context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.ttsSvc != nil {
+		a.ttsSvc.Close()
+	}
 	if a.lib != nil {
 		_ = a.lib.Close()
 	}

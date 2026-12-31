@@ -123,6 +123,9 @@ const ttsSentences = ref<ReadableSentence[]>([])
 const ttsIndex = ref(0)
 const ttsActiveEngine = ref<'edge' | 'system'>('edge')
 let ttsAudio: HTMLAudioElement | null = null
+let ttsAudioBlobUrl: string | null = null
+let ttsAudioLoadedIdx = -1
+let ttsAudioLoadedKey = ''
 let activeSystemUtterance: SpeechSynthesisUtterance | null = null
 let ttsSessionId = 0
 let ttsPrefetchTimer: number | undefined
@@ -593,18 +596,40 @@ function pickDefaultVoiceForBook(voices: TTSVoice[], lang: string): string {
   return match?.id || voices[0]?.id || 'vi-VN-HoaiMyNeural'
 }
 
+function dataUriToBlobUrl(dataUri: string): string {
+  const comma = dataUri.indexOf(',')
+  if (comma < 0) return dataUri
+  const b64 = dataUri.slice(comma + 1)
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i)
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
+}
+
+function disposeTtsAudio() {
+  if (ttsAudio) {
+    ttsAudio.onended = null
+    ttsAudio.onerror = null
+    ttsAudio.pause()
+    ttsAudio = null
+  }
+  if (ttsAudioBlobUrl) {
+    URL.revokeObjectURL(ttsAudioBlobUrl)
+    ttsAudioBlobUrl = null
+  }
+  ttsAudioLoadedIdx = -1
+  ttsAudioLoadedKey = ''
+}
+
 function stopTtsAudioOnly() {
   ttsSessionId++
   if (ttsPrefetchTimer) {
     window.clearTimeout(ttsPrefetchTimer)
     ttsPrefetchTimer = undefined
   }
-  if (ttsAudio) {
-    ttsAudio.onended = null
-    ttsAudio.onerror = null
-    ttsAudio.pause()
-    ttsAudio.src = ''
-  }
+  disposeTtsAudio()
   activeSystemUtterance = null
   window.speechSynthesis?.cancel()
 }
@@ -745,6 +770,7 @@ async function playTtsAt(idx: number) {
   const span = highlightTtsSentence(proseRef.value, sentence.startOffset, sentence.endOffset)
   scrollToTtsSpan(span)
 
+  // Sticky Engine Mode: only use Windows Offline when user explicitly selects "system"
   if (ttsVoiceId.value === 'system') {
     speakWithSystemTTS(sentence.text, session)
     return
@@ -759,35 +785,44 @@ async function playTtsAt(idx: number) {
 
     ttsActiveEngine.value = 'edge'
     ttsLoading.value = false
-    if (!ttsAudio) ttsAudio = new Audio()
-    ttsAudio.onended = null
-    ttsAudio.onerror = null
-    ttsAudio.src = audioDataUri
-    ttsAudio.currentTime = 0
-    ttsAudio.onended = () => {
+
+    const blobUrl = dataUriToBlobUrl(audioDataUri)
+    const audio = new Audio(blobUrl)
+    ttsAudio = audio
+    ttsAudioBlobUrl = blobUrl
+    ttsAudioLoadedIdx = idx
+    ttsAudioLoadedKey = `${voiceAtStart}|${rateAtStart}`
+
+    audio.onended = () => {
       if (session !== ttsSessionId || !ttsPlaying.value) return
       void advanceTtsSentence()
     }
-    ttsAudio.onerror = () => {
+    audio.onerror = () => {
       if (session !== ttsSessionId || !ttsPlaying.value) return
-      speakWithSystemTTS(sentence.text, session)
+      ttsPlaying.value = false
+      store.showToast('Lỗi phát file âm thanh — bấm Play để phát lại')
     }
-    await ttsAudio.play()
+    await audio.play()
 
-    // Prefetch next paragraph chunk 1.2s AFTER current audio starts playing (zero concurrent spike)
-    if (idx + 1 < ttsSentences.value.length) {
-      const nextText = ttsSentences.value[idx + 1].text
-      ttsPrefetchTimer = window.setTimeout(() => {
+    // Lookahead pre-buffer: sequentially cache next 2 segments to disk + RAM for gapless playback
+    ttsPrefetchTimer = window.setTimeout(async () => {
+      for (const offset of [1, 2]) {
         if (session !== ttsSessionId || !ttsPlaying.value) return
-        void getOrSynthesizeEdgeAudio(nextText, voiceAtStart, rateAtStart).catch(() => {})
-      }, 1200)
-    }
+        const nextIdx = idx + offset
+        if (nextIdx >= ttsSentences.value.length) break
+        const nextText = ttsSentences.value[nextIdx].text
+        try {
+          await getOrSynthesizeEdgeAudio(nextText, voiceAtStart, rateAtStart)
+        } catch {
+          // ignore background prefetch error; foreground play will retry cleanly
+        }
+      }
+    }, 350)
   } catch {
     if (session !== ttsSessionId || !ttsPlaying.value) return
-    if (ttsActiveEngine.value !== 'system') {
-      store.showToast('Edge TTS tạm gián đoạn — đọc tạm bằng giọng Offline')
-    }
-    speakWithSystemTTS(sentence.text, session)
+    ttsLoading.value = false
+    ttsPlaying.value = false
+    store.showToast('Mất kết nối Edge TTS — bấm Play để thử lại hoặc chọn giọng Offline', 4500)
   }
 }
 
@@ -829,8 +864,37 @@ function toggleTtsPlay() {
   }
   if (ttsPlaying.value) {
     ttsPlaying.value = false
+    if (ttsActiveEngine.value === 'edge' && ttsAudio && !ttsAudio.ended) {
+      // Instant pause: keep loaded audio & exact playback position
+      ttsAudio.pause()
+      return
+    }
+    if (ttsActiveEngine.value === 'system' && window.speechSynthesis?.speaking) {
+      window.speechSynthesis.pause()
+      return
+    }
     stopTtsAudioOnly()
   } else {
+    const currentKey = `${ttsVoiceId.value}|${ttsRate.value}`
+    if (
+      ttsVoiceId.value !== 'system' &&
+      ttsAudio &&
+      !ttsAudio.ended &&
+      ttsAudioLoadedIdx === ttsIndex.value &&
+      ttsAudioLoadedKey === currentKey
+    ) {
+      // Instant resume (0ms) from exact paused millisecond
+      ttsPlaying.value = true
+      void ttsAudio.play().catch(() => {
+        void playTtsAt(ttsIndex.value)
+      })
+      return
+    }
+    if (ttsVoiceId.value === 'system' && window.speechSynthesis?.paused) {
+      ttsPlaying.value = true
+      window.speechSynthesis.resume()
+      return
+    }
     void playTtsAt(ttsIndex.value)
   }
 }

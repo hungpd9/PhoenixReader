@@ -53,4 +53,25 @@ func TestLiveEdgeTTSVietnamese(t *testing.T) {
 		t.Fatalf("unexpected audio response length: %d", len(res.AudioDataURI))
 	}
 	t.Logf("SUCCESS! Received %d bytes of base64 MP3 audio from Edge Neural TTS", len(res.AudioDataURI))
+
+	// Diagnostic cases to isolate reset cause
+	cases := []struct {
+		name  string
+		voice string
+		rate  float64
+		text  string
+	}{
+		{"namminh_short_1.0", "vi-VN-NamMinhNeural", 1.0, "Xin chào PhoenixReader, đây là giọng đọc Nam Minh."},
+		{"namminh_short_1.15", "vi-VN-NamMinhNeural", 1.15, "Xin chào PhoenixReader, đây là giọng đọc Nam Minh."},
+		{"hoaimy_long_1.0", "vi-VN-HoaiMyNeural", 1.0, "Ánh chiều tà dần buông, ráng chiều nhuộm đỏ những đám mây, cả bầu trời như được khoác lên một tấm lụa đỏ rực. Linton nằm trên bãi cỏ trước nhà, chậm rãi suy ngẫm về ba câu hỏi triết học tối thượng: Ta là ai? Ta đang ở đâu? Ta phải làm gì? Rõ ràng Linton không phải người của thế giới này, nhưng vấn đề là chính hắn cũng chẳng biết mình là ai."},
+		{"namminh_long_1.15", "vi-VN-NamMinhNeural", 1.15, "Ánh chiều tà dần buông, ráng chiều nhuộm đỏ những đám mây, cả bầu trời như được khoác lên một tấm lụa đỏ rực. Linton nằm trên bãi cỏ trước nhà, chậm rãi suy ngẫm về ba câu hỏi triết học tối thượng: Ta là ai? Ta đang ở đâu? Ta phải làm gì? Rõ ràng Linton không phải người của thế giới này, nhưng vấn đề là chính hắn cũng chẳng biết mình là ai."},
+	}
+	for _, tc := range cases {
+		r, e := svc.Synthesize(context.Background(), tc.text, tc.voice, tc.rate)
+		if e != nil {
+			t.Errorf("case %s FAILED: %v", tc.name, e)
+		} else {
+			t.Logf("case %s PASS: %d bytes", tc.name, len(r.AudioDataURI))
+		}
+	}
 }
