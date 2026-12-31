@@ -11,6 +11,7 @@ import (
 
 	"PhoenixReader/internal/db"
 	"PhoenixReader/internal/epub"
+	"PhoenixReader/internal/formats"
 	"PhoenixReader/internal/library"
 	"PhoenixReader/internal/storage"
 	"PhoenixReader/internal/translate"
@@ -117,6 +118,17 @@ func (a *App) assetHandler() http.Handler {
 			_, _ = w.Write(data)
 			return
 
+		case strings.HasPrefix(p, "/book-file/"):
+			hash := strings.TrimPrefix(p, "/book-file/")
+			fp, err := lib.GetBookLocalFile(hash)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			http.ServeFile(w, r, fp)
+			return
+
 		default:
 			http.NotFound(w, r)
 		}
@@ -212,9 +224,17 @@ func (a *App) relocateStorage(targetDir, targetMode string, moveExisting bool) (
 
 func (a *App) SelectAndImportBooks() (*BatchImportResponse, error) {
 	files, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Chọn sách EPUB để thêm vào thư viện",
+		Title: "Chọn sách / tài liệu để thêm vào thư viện",
 		Filters: []runtime.FileFilter{
-			{DisplayName: "EPUB Books (*.epub)", Pattern: "*.epub"},
+			{
+				DisplayName: "All Supported Books (EPUB, PDF, MOBI, AZW3, TXT, MD, DOCX, DOC, CBZ)",
+				Pattern:     "*.epub;*.pdf;*.mobi;*.azw3;*.azw;*.prc;*.txt;*.md;*.markdown;*.docx;*.doc;*.cbz",
+			},
+			{DisplayName: "EPUB (*.epub)", Pattern: "*.epub"},
+			{DisplayName: "PDF (*.pdf)", Pattern: "*.pdf"},
+			{DisplayName: "Kindle (*.mobi, *.azw3)", Pattern: "*.mobi;*.azw3;*.azw;*.prc"},
+			{DisplayName: "Documents (*.txt, *.md, *.docx, *.doc)", Pattern: "*.txt;*.md;*.markdown;*.docx;*.doc"},
+			{DisplayName: "Comics (*.cbz)", Pattern: "*.cbz"},
 		},
 	})
 	if err != nil {
@@ -267,12 +287,13 @@ func (a *App) ExportBookDialog(hash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	safeName := sanitizeFilename(book.Title) + ".epub"
+	ext := formats.FileExtForFormat(book.Format)
+	safeName := sanitizeFilename(book.Title) + ext
 	dest, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "Xuất file sách EPUB",
+		Title:           "Xuất file sách",
 		DefaultFilename: safeName,
 		Filters: []runtime.FileFilter{
-			{DisplayName: "EPUB Book (*.epub)", Pattern: "*.epub"},
+			{DisplayName: fmt.Sprintf("%s File (*%s)", strings.ToUpper(book.Format), ext), Pattern: "*" + ext},
 		},
 	})
 	if err != nil || dest == "" {

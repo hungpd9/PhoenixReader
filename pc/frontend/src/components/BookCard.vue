@@ -92,7 +92,7 @@ function toggleMenu(e: MouseEvent) {
         class="flex h-full w-full flex-col justify-between bg-gradient-to-br p-3"
         :class="fallbackGradient"
       >
-        <span class="text-[10px] font-medium tracking-wider uppercase text-white/45">EPUB</span>
+        <span class="text-[10px] font-medium tracking-wider uppercase text-white/45">{{ book.format || 'EPUB' }}</span>
         <div>
           <p class="line-clamp-4 text-[13px] font-semibold leading-snug text-white/90">
             {{ book.title }}
@@ -203,10 +203,10 @@ function toggleMenu(e: MouseEvent) {
       />
       <div
         v-else
-        class="flex h-full w-full items-center justify-center bg-gradient-to-br text-[9px] font-semibold text-white/60"
+        class="flex h-full w-full items-center justify-center bg-gradient-to-br text-[9px] font-semibold uppercase text-white/60"
         :class="fallbackGradient"
       >
-        EPUB
+        {{ book.format || 'EPUB' }}
       </div>
     </div>
 

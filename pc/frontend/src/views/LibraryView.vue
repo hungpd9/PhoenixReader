@@ -434,7 +434,7 @@ async function toggleBookInCollection(book: Book, colId: string) {
           {{ store.searchQuery ? 'Không tìm thấy sách phù hợp' : 'Thư viện của bạn đang trống' }}
         </h2>
         <p class="mt-1.5 max-w-sm text-[13px] text-zinc-500">
-          Kéo thả file <strong>.epub</strong> trực tiếp vào cửa sổ này hoặc bấm nút bên dưới để thêm sách.
+          Kéo thả file <strong>EPUB, PDF, MOBI, AZW3, TXT, MD, DOCX, CBZ</strong> vào cửa sổ này hoặc bấm nút bên dưới.
         </p>
         <button
           v-if="!store.searchQuery"
@@ -442,7 +442,7 @@ async function toggleBookInCollection(book: Book, colId: string) {
           @click="store.importBooksDialog()"
         >
           <Plus class="h-4 w-4" />
-          <span>Thêm sách EPUB</span>
+          <span>Thêm sách vào thư viện</span>
         </button>
       </div>
 

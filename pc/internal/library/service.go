@@ -12,6 +12,7 @@ import (
 
 	"PhoenixReader/internal/db"
 	"PhoenixReader/internal/epub"
+	"PhoenixReader/internal/formats"
 
 	"github.com/google/uuid"
 )
@@ -89,10 +90,11 @@ func (s *Service) DataDir() string {
 	return s.dataDir
 }
 
-// ImportEPUB imports an EPUB file, deduplicating by SHA-256 content hash.
+// ImportEPUB imports any supported ebook/document file, deduplicating by SHA-256 content hash.
 func (s *Service) ImportEPUB(srcPath string) (*ImportResult, error) {
-	if !strings.EqualFold(filepath.Ext(srcPath), ".epub") {
-		return nil, fmt.Errorf("định dạng chưa hỗ trợ ở Phase 1: %s (chỉ hỗ trợ .epub)", filepath.Ext(srcPath))
+	format := formats.FormatFromPath(srcPath)
+	if format == "" {
+		return nil, fmt.Errorf("định dạng chưa hỗ trợ: %s", filepath.Ext(srcPath))
 	}
 
 	hash, _, err := epub.ComputeFileHash(srcPath)
@@ -100,7 +102,7 @@ func (s *Service) ImportEPUB(srcPath string) (*ImportResult, error) {
 		return nil, err
 	}
 
-	destPath := filepath.Join(s.booksDir, hash+".epub")
+	destPath := filepath.Join(s.booksDir, hash+formats.FileExtForFormat(format))
 
 	// Check if already imported (deduplication by SHA-256)
 	existing, err := s.store.GetBook(hash)
@@ -127,10 +129,13 @@ func (s *Service) ImportEPUB(srcPath string) (*ImportResult, error) {
 		}
 	}
 
-	meta, err := epub.ParseBook(destPath)
+	meta, err := formats.ParseBook(destPath, format)
 	if err != nil {
 		_ = os.Remove(destPath)
-		return nil, fmt.Errorf("parse epub: %w", err)
+		return nil, fmt.Errorf("parse %s: %w", format, err)
+	}
+	if meta.Title == "" || meta.Title == hash {
+		meta.Title = strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
 	}
 
 	coverRel := ""
@@ -159,7 +164,7 @@ func (s *Service) ImportEPUB(srcPath string) (*ImportResult, error) {
 		Tags:         []string{},
 		Series:       meta.Series,
 		SeriesIndex:  meta.SeriesIndex,
-		Format:       "epub",
+		Format:       format,
 		FileSize:     meta.FileSize,
 		ChapterCount: meta.ChapterCount,
 		TotalPages:   meta.TotalPages,
@@ -369,7 +374,7 @@ func (s *Service) OpenBook(hash string) (*OpenBookPayload, error) {
 	if chIdx < 0 || chIdx >= len(meta.Spine) {
 		chIdx = 0
 	}
-	chapter, err := epub.ReadChapter(book.LocalPath, meta, chIdx)
+	chapter, err := formats.ReadChapter(book.LocalPath, book.Format, meta, chIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +411,7 @@ func (s *Service) GetChapter(hash string, chapterIndex int) (*epub.ChapterConten
 	if err != nil {
 		return nil, err
 	}
-	return epub.ReadChapter(book.LocalPath, meta, chapterIndex)
+	return formats.ReadChapter(book.LocalPath, book.Format, meta, chapterIndex)
 }
 
 func (s *Service) SaveProgress(p db.ProgressUpdate) error {
@@ -422,7 +427,7 @@ func (s *Service) SearchInBook(hash, query string) ([]epub.SearchHit, error) {
 	if err != nil {
 		return nil, err
 	}
-	return epub.SearchInBook(book.LocalPath, meta, query, 120)
+	return formats.SearchInBook(book.LocalPath, book.Format, meta, query, 120)
 }
 
 // --- Collections ---
@@ -520,7 +525,16 @@ func (s *Service) ReadEPUBAsset(hash, resourcePath string) ([]byte, string, erro
 	if err != nil || book == nil || book.LocalPath == "" {
 		return nil, "", os.ErrNotExist
 	}
-	return epub.ReadResource(book.LocalPath, resourcePath)
+	return formats.ReadResource(book.LocalPath, book.Format, resourcePath)
+}
+
+// GetBookLocalFile returns the local path for direct HTTP streaming (e.g., PDF.js).
+func (s *Service) GetBookLocalFile(hash string) (string, error) {
+	book, err := s.store.GetBook(hash)
+	if err != nil || book == nil || !book.HasLocalFile || !fileExists(book.LocalPath) {
+		return "", os.ErrNotExist
+	}
+	return book.LocalPath, nil
 }
 
 // --- Internal helpers ---
@@ -543,7 +557,7 @@ func (s *Service) getOrParseMetadata(book *db.Book) (*epub.BookMetadata, error) 
 		}
 	}
 
-	parsed, err := epub.ParseBook(book.LocalPath)
+	parsed, err := formats.ParseBook(book.LocalPath, book.Format)
 	if err != nil {
 		return nil, err
 	}

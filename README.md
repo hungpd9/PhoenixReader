@@ -67,13 +67,13 @@ PhoenixReader is designed for readers who want a **fast, minimal, distraction-fr
 | Format | Status | Implementation Strategy |
 | :--- | :--- | :--- |
 | **EPUB (2 & 3)** | ✅ Supported | Pure Go ZIP/OPF/NCX/Nav parser + fast ZIP-header pagination + SQLite metadata cache |
-| **TXT** | 🛠️ Planned | Pure Go parser with smart Vietnamese/English chapter detection & encoding detection |
-| **Markdown (`.md`)** | 🛠️ Planned | Pure Go (`goldmark`) HTML rendering with automatic heading TOC |
-| **DOCX** | 🛠️ Planned | Pure Go OOXML (`word/document.xml`) parser extracting headings, paragraphs & images |
-| **CBZ** | 🛠️ Planned | Pure Go ZIP comic/image reader |
-| **PDF** | 🛠️ Planned | Embedded `pdf.js` (PC) / Android `PdfRenderer` with text layer & highlights |
-| **MOBI / AZW3 (KF8)** | 🛠️ Planned | DRM-free PalmDOC / KF8 unpacker into unified chapter reader |
-| **DOC (Legacy 97–2003)** | 🔍 Evaluating | Basic text extraction or optional external conversion to DOCX/EPUB |
+| **TXT** | ✅ Supported | Pure Go parser with UTF-8/UTF-16 detection & smart Vietnamese/English chapter splitting |
+| **Markdown (`.md`)** | ✅ Supported | Pure Go (`goldmark` GFM) HTML rendering with automatic heading TOC |
+| **DOCX** | ✅ Supported | Pure Go OOXML (`word/document.xml`) parser extracting headings, paragraphs & embedded images |
+| **CBZ** | ✅ Supported | Pure Go ZIP comic/image reader with natural page sorting & auto-cover |
+| **PDF** | ✅ Supported | Embedded `pdf.js` high-DPI 1-page / 2-page spread & zoom controls (PC) |
+| **MOBI / AZW3 (KF8)** | ✅ Supported | Pure Go DRM-free PalmDOC / EXTH parser with cover & embedded image extraction |
+| **DOC (Legacy 97–2003)** | ✅ Basic Text | Pure Go UTF-16LE text extractor for legacy `.doc` files |
 
 ---
 

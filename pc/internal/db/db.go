@@ -278,7 +278,7 @@ func (s *Store) SaveCachedMetadataJSON(hash, raw string) error {
 
 // RebaseLocalBookPaths updates stored local_path entries after relocating the data folder or moving a Portable installation.
 func (s *Store) RebaseLocalBookPaths(booksDir string, existsFn func(string) bool) error {
-	rows, err := s.sqlDB.Query(`SELECT hash, local_path FROM books WHERE has_local_file = 1`)
+	rows, err := s.sqlDB.Query(`SELECT hash, format, local_path FROM books WHERE has_local_file = 1`)
 	if err != nil {
 		return err
 	}
@@ -288,12 +288,16 @@ func (s *Store) RebaseLocalBookPaths(booksDir string, existsFn func(string) bool
 	}
 	var updates []pair
 	for rows.Next() {
-		var h, lp string
-		if err := rows.Scan(&h, &lp); err != nil {
+		var h, fmtName, lp string
+		if err := rows.Scan(&h, &fmtName, &lp); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		expected := filepath.Join(booksDir, h+".epub")
+		ext := "." + strings.ToLower(strings.TrimSpace(fmtName))
+		if ext == "." {
+			ext = ".epub"
+		}
+		expected := filepath.Join(booksDir, h+ext)
 		if existsFn(expected) && lp != expected {
 			updates = append(updates, pair{hash: h, path: expected})
 		}

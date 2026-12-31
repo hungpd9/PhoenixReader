@@ -15,6 +15,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, windowControls } from '../api/bridge'
 import BookDetailsModal from '../components/BookDetailsModal.vue'
+import PdfReaderView from '../components/PdfReaderView.vue'
 import ReaderSettingsPopover from '../components/ReaderSettingsPopover.vue'
 import ReaderSidebar from '../components/ReaderSidebar.vue'
 import SelectionPopover from '../components/SelectionPopover.vue'
@@ -38,6 +39,8 @@ import type {
 const store = useAppStore()
 
 const payload = computed(() => store.activeBook!)
+const isPdf = computed(() => payload.value.book.format === 'pdf')
+const pdfTotalPages = ref(payload.value.metadata.totalPages || 1)
 const chapter = ref<ChapterContent>(payload.value.chapter)
 const chapterIndex = ref(payload.value.chapter.chapterIndex)
 const sidebarOpen = ref(store.settings.sidebarPinned)
@@ -158,6 +161,9 @@ const proseStyle = computed(() => {
 })
 
 const currentPage = computed(() => {
+  if (isPdf.value) {
+    return Math.min(pdfTotalPages.value, Math.max(1, chapterIndex.value + 1))
+  }
   const ch = chapter.value
   if (totalSpreads.value <= 1) return ch.startPage
   const ratio = spreadIndex.value / Math.max(1, totalSpreads.value - 1)
@@ -165,8 +171,12 @@ const currentPage = computed(() => {
   return Math.min(ch.totalPages, ch.startPage + offset)
 })
 
+const effectiveTotalPages = computed(() =>
+  isPdf.value ? pdfTotalPages.value : payload.value.metadata.totalPages,
+)
+
 const overallPercent = computed(() => {
-  const total = Math.max(1, payload.value.metadata.totalPages)
+  const total = Math.max(1, effectiveTotalPages.value)
   if (chapterIndex.value === 0 && spreadIndex.value === 0 && currentPage.value <= 1) {
     return payload.value.book.progressPercent > 0 ? payload.value.book.progressPercent : 0
   }
@@ -329,9 +339,22 @@ async function recalcSpreads(jumpToLast = false) {
 }
 
 async function loadChapter(idx: number, jumpToEnd = false) {
-  const maxIdx = payload.value.metadata.chapterCount - 1
+  const maxIdx = (isPdf.value ? pdfTotalPages.value : payload.value.metadata.chapterCount) - 1
   if (idx < 0 || idx > maxIdx || loadingChapter.value) return
   closePopover()
+  if (isPdf.value) {
+    chapterIndex.value = idx
+    chapter.value = {
+      ...chapter.value,
+      chapterIndex: idx,
+      chapterHref: `page-${idx + 1}`,
+      chapterTitle: `Trang ${idx + 1}`,
+      startPage: idx + 1,
+      totalPages: pdfTotalPages.value,
+    }
+    scheduleProgressSave()
+    return
+  }
   loadingChapter.value = true
   try {
     const ch = await api.getChapter(payload.value.book.hash, idx)
@@ -542,6 +565,15 @@ async function jumpToSearchHit(hit: SearchHit) {
 
 async function nextPage() {
   closePopover()
+  if (isPdf.value) {
+    const step = store.settings.layoutMode === 'two-col' ? 2 : 1
+    const nextIdx = Math.min(pdfTotalPages.value - 1, chapterIndex.value + step)
+    if (nextIdx !== chapterIndex.value) {
+      trackPageFlipBurst()
+      await loadChapter(nextIdx, false)
+    }
+    return
+  }
   if (isScrollMode.value) {
     forwardStack.value = []
     await recordHistoryPoint()
@@ -561,6 +593,15 @@ async function nextPage() {
 
 async function prevPage() {
   closePopover()
+  if (isPdf.value) {
+    const step = store.settings.layoutMode === 'two-col' ? 2 : 1
+    const prevIdx = Math.max(0, chapterIndex.value - step)
+    if (prevIdx !== chapterIndex.value) {
+      trackPageFlipBurst()
+      await loadChapter(prevIdx, false)
+    }
+    return
+  }
   if (isScrollMode.value) {
     forwardStack.value = []
     await recordHistoryPoint()
@@ -975,8 +1016,19 @@ onBeforeUnmount(() => {
           <ChevronRight class="h-5 w-5" />
         </button>
 
-        <!-- Paginated or Scroll Viewport -->
+        <!-- PDF Reader Viewport -->
+        <PdfReaderView
+          v-if="isPdf"
+          :book-hash="payload.book.hash"
+          :page="currentPage"
+          :two-col="store.settings.layoutMode === 'two-col'"
+          @loaded="pdfTotalPages = $event"
+          @update-two-col="store.updateSettings({ layoutMode: $event ? 'two-col' : 'one-col' })"
+        />
+
+        <!-- Paginated or Scroll Viewport (EPUB / TXT / MD / DOCX / DOC / CBZ / MOBI / AZW3) -->
         <div
+          v-else
           ref="viewportRef"
           class="h-full w-full"
           :class="isScrollMode ? 'overflow-y-auto py-4' : 'overflow-hidden'"
@@ -1027,7 +1079,7 @@ onBeforeUnmount(() => {
         style="color: var(--reader-muted)"
       >
         <span>{{ formattedFooterPercent }}</span>
-        <span>{{ currentPage }} / {{ payload.metadata.totalPages }}</span>
+        <span>{{ currentPage }} / {{ effectiveTotalPages }}</span>
       </footer>
     </div>
 

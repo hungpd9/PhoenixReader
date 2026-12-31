@@ -67,13 +67,13 @@ PhoenixReader hướng tới trải nghiệm đọc sách **tối giản, mượ
 | Định dạng | Trạng thái | Hướng kỹ thuật triển khai |
 | :--- | :--- | :--- |
 | **EPUB (2 & 3)** | ✅ Đã hỗ trợ | Parser thuần Go (ZIP/OPF/NCX/Nav) + ước lượng trang siêu nhanh từ header ZIP + cache SQLite |
-| **TXT** | 🛠️ Sắp hỗ trợ | Parser thuần Go, tự nhận diện bảng mã và tự tách chương (`Chương X`, `Chapter X`) |
-| **Markdown (`.md`)** | 🛠️ Sắp hỗ trợ | Render thuần Go bằng `goldmark`, tự sinh mục lục từ tiêu đề `#` / `##` |
-| **DOCX** | 🛠️ Sắp hỗ trợ | Parse thuần Go cấu trúc OOXML (`word/document.xml`), giữ tiêu đề, đoạn văn và hình ảnh |
-| **CBZ** | 🛠️ Sắp hỗ trợ | Đọc truyện tranh / sách ảnh nén ZIP trực tiếp |
-| **PDF** | 🛠️ Sắp hỗ trợ | Nhúng `pdf.js` (PC) / `PdfRenderer` (Android) hỗ trợ text-layer, tìm kiếm và highlight |
-| **MOBI / AZW3 (KF8)** | 🛠️ Sắp hỗ trợ | Giải nén định dạng PalmDOC / KF8 (không DRM) về khung đọc thống nhất |
-| **DOC (Word 97–2003)** | 🔍 Đang đánh giá | Trích xuất văn bản cơ bản hoặc hỗ trợ chuyển đổi tự động sang DOCX/EPUB |
+| **TXT** | ✅ Đã hỗ trợ | Parser thuần Go, tự nhận diện UTF-8/UTF-16 và tự tách chương (`Chương X`, `Chapter X`) |
+| **Markdown (`.md`)** | ✅ Đã hỗ trợ | Render thuần Go bằng `goldmark` (GFM), tự sinh mục lục từ tiêu đề `#` / `##` |
+| **DOCX** | ✅ Đã hỗ trợ | Parse thuần Go OOXML (`word/document.xml`), giữ tiêu đề, đoạn văn và hình ảnh nhúng |
+| **CBZ** | ✅ Đã hỗ trợ | Đọc truyện tranh / sách ảnh nén ZIP sắp xếp tự nhiên & tự lấy trang đầu làm bìa |
+| **PDF** | ✅ Đã hỗ trợ | Nhúng `pdf.js` sắc nét (1 trang / 2 trang song song + phóng to/thu nhỏ) |
+| **MOBI / AZW3 (KF8)** | ✅ Đã hỗ trợ | Parser thuần Go (PalmDOC + EXTH, không DRM), trích xuất ảnh bìa & ảnh nội dung |
+| **DOC (Word 97–2003)** | ✅ Cơ bản | Trích xuất văn bản UTF-16LE thuần Go cho file `.doc` cũ |
 
 ---
 

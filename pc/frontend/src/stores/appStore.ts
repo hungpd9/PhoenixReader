@@ -125,12 +125,19 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function importBookPaths(paths: string[]) {
-    const epubs = paths.filter((p) => p.toLowerCase().endsWith('.epub'))
-    if (epubs.length === 0) {
-      showToast('Hiện tại chỉ hỗ trợ kéo thả file .epub')
+    const supportedExts = [
+      '.epub', '.pdf', '.mobi', '.azw3', '.azw', '.prc',
+      '.txt', '.md', '.markdown', '.docx', '.doc', '.cbz',
+    ]
+    const valid = paths.filter((p) => {
+      const lower = p.toLowerCase()
+      return supportedExts.some((ext) => lower.endsWith(ext))
+    })
+    if (valid.length === 0) {
+      showToast('Hỗ trợ: EPUB, PDF, MOBI, AZW3, TXT, MD, DOCX, DOC, CBZ')
       return
     }
-    const res = await api.importBookPaths(epubs)
+    const res = await api.importBookPaths(valid)
     handleImportSummary(res.imported.length, res.imported.filter((x) => x.alreadyExists).length, res.errors)
     await Promise.all([refreshBooks(), refreshCollections()])
   }
