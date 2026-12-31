@@ -16,6 +16,7 @@ import (
 	"PhoenixReader/internal/storage"
 	"PhoenixReader/internal/syncengine"
 	"PhoenixReader/internal/translate"
+	"PhoenixReader/internal/tts"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -36,6 +37,7 @@ type App struct {
 	exeDir      string
 	defaultDir  string
 	translator  *translate.Service
+	ttsSvc      *tts.Service
 }
 
 // NewApp creates a new App instance and initializes the local library service.
@@ -66,6 +68,7 @@ func NewApp() (*App, error) {
 		exeDir:      exeDir,
 		defaultDir:  defaultDir,
 		translator:  translate.NewService(),
+		ttsSvc:      tts.NewService(),
 	}, nil
 }
 
@@ -510,6 +513,20 @@ func (a *App) CreateBookShareLink(hash string, ttlHours int) (*syncengine.ShareL
 func (a *App) GeneratePairingQR(includeToken bool) (*syncengine.PairingQRResult, error) {
 	settings, _ := a.currentLib().GetReaderSettings()
 	return a.currentSync().GeneratePairingQR(includeToken, settings)
+}
+
+// --- Text-to-Speech (Edge Neural TTS) ---
+
+func (a *App) ListTTSVoices() []tts.VoiceInfo {
+	return a.ttsSvc.ListVoices()
+}
+
+func (a *App) SynthesizeTTS(text, voiceID string, rate float64) (*tts.SynthesizeResult, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.ttsSvc.Synthesize(ctx, text, voiceID, rate)
 }
 
 // --- Settings ---

@@ -190,6 +190,18 @@
   outline-offset: 2px;
 }
 
+/* Active TTS spoken sentence highlight */
+.eb-tts-active {
+  background-color: rgba(59, 130, 246, 0.22);
+  border-bottom: 2px solid rgba(96, 165, 250, 0.85);
+  border-radius: 3px;
+  transition: background-color 0.15s ease;
+}
+.reader-theme-light .eb-tts-active,
+.reader-theme-sepia .eb-tts-active {
+  background-color: rgba(59, 130, 246, 0.18);
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

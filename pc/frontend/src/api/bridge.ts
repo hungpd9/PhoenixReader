@@ -18,6 +18,8 @@ import type {
   StorageInfo,
   SyncReport,
   SyncStatus,
+  TTSSynthesizeResult,
+  TTSVoice,
   TranslateResult,
 } from '../types/models'
 
@@ -61,6 +63,8 @@ interface WailsAppBindings {
   DownloadBookFromCloud(hash: string): Promise<void>
   CreateBookShareLink(hash: string, ttlHours: number): Promise<ShareLinkResult>
   GeneratePairingQR(includeToken: boolean): Promise<PairingQRResult>
+  ListTTSVoices(): Promise<TTSVoice[]>
+  SynthesizeTTS(text: string, voiceId: string, rate: number): Promise<TTSSynthesizeResult>
 }
 
 interface WailsRuntime {
@@ -131,6 +135,9 @@ export const api = {
   createBookShareLink: (hash: string, ttlHours: number) =>
     getApp().CreateBookShareLink(hash, ttlHours),
   generatePairingQR: (includeToken: boolean) => getApp().GeneratePairingQR(includeToken),
+  listTTSVoices: () => getApp().ListTTSVoices(),
+  synthesizeTTS: (text: string, voiceId: string, rate: number) =>
+    getApp().SynthesizeTTS(text, voiceId, rate),
 }
 
 export const windowControls = {

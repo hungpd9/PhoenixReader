@@ -3,6 +3,7 @@ import {
   Bookmark as BookmarkIcon,
   ChevronLeft,
   ChevronRight,
+  Headphones,
   History,
   Minus,
   PanelLeft,
@@ -19,12 +20,19 @@ import PdfReaderView from '../components/PdfReaderView.vue'
 import ReaderSettingsPopover from '../components/ReaderSettingsPopover.vue'
 import ReaderSidebar from '../components/ReaderSidebar.vue'
 import SelectionPopover from '../components/SelectionPopover.vue'
+import TtsPlayerBar from '../components/TtsPlayerBar.vue'
 import {
   applyHighlightsToDOM,
   extractSelectionAnchor,
   findHighlightElement,
   type SelectionAnchor,
 } from '../reader/highlightEngine'
+import {
+  clearTtsHighlight,
+  extractSentencesFromProse,
+  highlightTtsSentence,
+  type ReadableSentence,
+} from '../reader/ttsEngine'
 import { useAppStore } from '../stores/appStore'
 import type {
   Bookmark,
@@ -34,6 +42,7 @@ import type {
   HighlightStyle,
   ReadingHistoryEntry,
   SearchHit,
+  TTSVoice,
 } from '../types/models'
 
 const store = useAppStore()
@@ -102,6 +111,20 @@ const popover = ref<PopoverState>({
 
 const sidebarSearchQuery = ref('')
 const sidebarSearchSeq = ref(0)
+
+// Text-to-Speech (Edge Neural TTS + Offline Windows SAPI fallback)
+const ttsOpen = ref(false)
+const ttsPlaying = ref(false)
+const ttsLoading = ref(false)
+const ttsVoices = ref<TTSVoice[]>([])
+const ttsVoiceId = ref('vi-VN-HoaiMyNeural')
+const ttsRate = ref(1.0)
+const ttsSentences = ref<ReadableSentence[]>([])
+const ttsIndex = ref(0)
+const ttsActiveEngine = ref<'edge' | 'system'>('edge')
+let ttsAudio: HTMLAudioElement | null = null
+let ttsSessionId = 0
+const ttsPrefetchCache = new Map<string, Promise<string>>()
 
 const chapterHighlights = computed(() =>
   (payload.value.highlights ?? []).filter((h) => !h.deleted && h.chapterIndex === chapterIndex.value),
@@ -338,10 +361,13 @@ async function recalcSpreads(jumpToLast = false) {
   }
 }
 
-async function loadChapter(idx: number, jumpToEnd = false) {
+async function loadChapter(idx: number, jumpToEnd = false, keepTts = false) {
   const maxIdx = (isPdf.value ? pdfTotalPages.value : payload.value.metadata.chapterCount) - 1
   if (idx < 0 || idx > maxIdx || loadingChapter.value) return
   closePopover()
+  if (!keepTts && ttsOpen.value) {
+    closeTts()
+  }
   if (isPdf.value) {
     chapterIndex.value = idx
     chapter.value = {
@@ -526,8 +552,210 @@ function handleSearchSelection(query: string) {
   sidebarSearchSeq.value++
 }
 
+function pickDefaultVoiceForBook(voices: TTSVoice[], lang: string): string {
+  const norm = (lang || 'vi').toLowerCase().split('-')[0]
+  const match = voices.find((v) => v.engine === 'edge' && v.language === norm)
+  return match?.id || voices[0]?.id || 'vi-VN-HoaiMyNeural'
+}
+
+function stopTtsAudioOnly() {
+  ttsSessionId++
+  if (ttsAudio) {
+    ttsAudio.onended = null
+    ttsAudio.onerror = null
+    ttsAudio.pause()
+    ttsAudio.src = ''
+  }
+  window.speechSynthesis?.cancel()
+}
+
+function closeTts() {
+  stopTtsAudioOnly()
+  ttsOpen.value = false
+  ttsPlaying.value = false
+  ttsLoading.value = false
+  if (proseRef.value) clearTtsHighlight(proseRef.value)
+}
+
+function getOrSynthesizeEdgeAudio(text: string, voiceId: string, rate: number): Promise<string> {
+  const key = `${voiceId}|${rate}|${text}`
+  const existing = ttsPrefetchCache.get(key)
+  if (existing) return existing
+  const promise = api.synthesizeTTS(text, voiceId, rate).then((r) => r.audioDataUri)
+  if (ttsPrefetchCache.size > 30) ttsPrefetchCache.clear()
+  ttsPrefetchCache.set(key, promise)
+  promise.catch(() => {
+    ttsPrefetchCache.delete(key)
+  })
+  return promise
+}
+
+function scrollToTtsSpan(span: HTMLElement | null) {
+  if (!span || !proseRef.value) return
+  if (isScrollMode.value) {
+    span.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  } else {
+    const spanRect = span.getBoundingClientRect()
+    const proseRect = proseRef.value.getBoundingClientRect()
+    const relLeft = spanRect.left - proseRect.left
+    const targetSpread = Math.floor(Math.max(0, relLeft) / Math.max(1, stepWidth.value))
+    const clamped = Math.min(totalSpreads.value - 1, Math.max(0, targetSpread))
+    if (clamped !== spreadIndex.value) {
+      spreadIndex.value = clamped
+      scheduleProgressSave()
+    }
+  }
+}
+
+async function advanceTtsSentence() {
+  if (!ttsOpen.value || !ttsPlaying.value) return
+  if (ttsIndex.value + 1 < ttsSentences.value.length) {
+    await playTtsAt(ttsIndex.value + 1)
+    return
+  }
+  if (chapterIndex.value + 1 < payload.value.metadata.chapterCount) {
+    await loadChapter(chapterIndex.value + 1, false, true)
+    await nextTick()
+    if (!proseRef.value || !ttsOpen.value) return
+    ttsSentences.value = extractSentencesFromProse(proseRef.value)
+    if (ttsSentences.value.length > 0) {
+      await playTtsAt(0)
+      return
+    }
+  }
+  ttsPlaying.value = false
+  store.showToast('Đã đọc hết sách')
+}
+
+function speakWithSystemTTS(text: string, session: number) {
+  if (!window.speechSynthesis) {
+    ttsPlaying.value = false
+    store.showToast('Thiết bị không hỗ trợ giọng đọc Offline')
+    return
+  }
+  ttsActiveEngine.value = 'system'
+  ttsLoading.value = false
+  window.speechSynthesis.cancel()
+  const utter = new SpeechSynthesisUtterance(text)
+  utter.rate = ttsRate.value
+  utter.lang = payload.value.book.language?.startsWith('en') ? 'en-US' : 'vi-VN'
+  utter.onend = () => {
+    if (session !== ttsSessionId || !ttsPlaying.value) return
+    void advanceTtsSentence()
+  }
+  utter.onerror = () => {
+    if (session !== ttsSessionId) return
+    ttsPlaying.value = false
+  }
+  window.speechSynthesis.speak(utter)
+}
+
+async function playTtsAt(idx: number) {
+  if (!proseRef.value || idx < 0 || idx >= ttsSentences.value.length) return
+  stopTtsAudioOnly()
+  const session = ttsSessionId
+  ttsIndex.value = idx
+  ttsPlaying.value = true
+
+  const sentence = ttsSentences.value[idx]
+  const span = highlightTtsSentence(proseRef.value, sentence.startOffset, sentence.endOffset)
+  scrollToTtsSpan(span)
+
+  if (ttsVoiceId.value === 'system') {
+    speakWithSystemTTS(sentence.text, session)
+    return
+  }
+
+  ttsLoading.value = true
+  try {
+    if (idx + 1 < ttsSentences.value.length) {
+      void getOrSynthesizeEdgeAudio(ttsSentences.value[idx + 1].text, ttsVoiceId.value, ttsRate.value).catch(() => {})
+    }
+
+    const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, ttsVoiceId.value, ttsRate.value)
+    if (session !== ttsSessionId || !ttsPlaying.value) return
+
+    ttsActiveEngine.value = 'edge'
+    ttsLoading.value = false
+    if (!ttsAudio) ttsAudio = new Audio()
+    ttsAudio.src = audioDataUri
+    ttsAudio.onended = () => {
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      void advanceTtsSentence()
+    }
+    ttsAudio.onerror = () => {
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      speakWithSystemTTS(sentence.text, session)
+    }
+    await ttsAudio.play()
+  } catch {
+    if (session !== ttsSessionId || !ttsPlaying.value) return
+    if (ttsActiveEngine.value !== 'system') {
+      store.showToast('Không kết nối được Edge TTS — chuyển sang giọng Offline Windows')
+    }
+    speakWithSystemTTS(sentence.text, session)
+  }
+}
+
+async function startTts(startCharOffset?: number) {
+  if (isPdf.value || !proseRef.value) {
+    store.showToast('TTS hiện hỗ trợ các định dạng văn bản (EPUB, TXT, MD, DOCX, MOBI/AZW3)')
+    return
+  }
+  const list = extractSentencesFromProse(proseRef.value)
+  if (list.length === 0) {
+    store.showToast('Chương này không có văn bản để đọc')
+    return
+  }
+  ttsSentences.value = list
+  ttsOpen.value = true
+
+  let startIdx = 0
+  if (startCharOffset !== undefined) {
+    const found = list.findIndex((s) => s.endOffset >= startCharOffset)
+    if (found >= 0) startIdx = found
+  } else if (totalSpreads.value > 1 && chapter.value.charCount > 0) {
+    const approx = Math.floor((spreadIndex.value / totalSpreads.value) * chapter.value.charCount)
+    const found = list.findIndex((s) => s.endOffset >= approx)
+    if (found >= 0) startIdx = found
+  }
+  await playTtsAt(startIdx)
+}
+
+function toggleTtsPlay() {
+  if (!ttsOpen.value) {
+    void startTts()
+    return
+  }
+  if (ttsPlaying.value) {
+    ttsPlaying.value = false
+    stopTtsAudioOnly()
+  } else {
+    void playTtsAt(ttsIndex.value)
+  }
+}
+
+function handleTtsChangeVoice(voiceId: string) {
+  ttsVoiceId.value = voiceId
+  ttsPrefetchCache.clear()
+  if (ttsPlaying.value) {
+    void playTtsAt(ttsIndex.value)
+  }
+}
+
+function handleTtsChangeRate(rate: number) {
+  ttsRate.value = rate
+  ttsPrefetchCache.clear()
+  if (ttsPlaying.value) {
+    void playTtsAt(ttsIndex.value)
+  }
+}
+
 function handleSpeakSelection() {
-  store.showToast('Tính năng đọc thành tiếng (Edge Neural TTS) sẽ được bổ sung ở Phase 4')
+  const startOff = popover.value.anchor?.startOffset
+  closePopover()
+  window.getSelection()?.removeAllRanges()
+  void startTts(startOff)
 }
 
 async function jumpToHighlight(hl: Highlight) {
@@ -773,6 +1001,10 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
+  api.listTTSVoices().then((voices) => {
+    ttsVoices.value = voices ?? []
+    ttsVoiceId.value = pickDefaultVoiceForBook(ttsVoices.value, payload.value.book.language)
+  }).catch(() => {})
   if (viewportRef.value) {
     resizeObserver = new ResizeObserver(() => {
       void recalcSpreads(false)
@@ -790,6 +1022,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  closeTts()
   window.removeEventListener('keydown', handleKeydown)
   resizeObserver?.disconnect()
   scheduleProgressSave(true)
@@ -888,6 +1121,17 @@ onBeforeUnmount(() => {
             <span v-if="historyList.length > 0" class="text-[10.5px] tabular-nums opacity-80">
               {{ historyList.length }}
             </span>
+          </button>
+
+          <!-- TTS Read Aloud Toggle -->
+          <button
+            v-if="!isPdf"
+            class="flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-white/10"
+            :class="ttsOpen ? 'bg-blue-500/20 text-blue-400 opacity-100' : 'opacity-65 hover:opacity-100'"
+            title="Đọc thành tiếng (Text-to-Speech)"
+            @click="ttsOpen ? closeTts() : startTts()"
+          >
+            <Headphones class="h-3.5 w-3.5" />
           </button>
 
           <!-- Bookmark Toggle (Turns Filled Amber when Current Page is Bookmarked) -->
@@ -1101,6 +1345,25 @@ onBeforeUnmount(() => {
       @search-in-book="handleSearchSelection"
       @speak-from-here="handleSpeakSelection"
       @close="closePopover"
+    />
+
+    <!-- Floating TTS Player Bar -->
+    <TtsPlayerBar
+      v-if="ttsOpen"
+      :playing="ttsPlaying"
+      :loading="ttsLoading"
+      :voices="ttsVoices"
+      :selected-voice-id="ttsVoiceId"
+      :rate="ttsRate"
+      :current-index="ttsIndex"
+      :total-sentences="ttsSentences.length"
+      :active-engine="ttsActiveEngine"
+      @toggle-play="toggleTtsPlay"
+      @prev="playTtsAt(Math.max(0, ttsIndex - 1))"
+      @next="playTtsAt(Math.min(ttsSentences.length - 1, ttsIndex + 1))"
+      @change-voice="handleTtsChangeVoice"
+      @change-rate="handleTtsChangeRate"
+      @close="closeTts"
     />
 
     <!-- Book Details & Edit Metadata Modal (from Sidebar Info button) -->

@@ -838,3 +838,44 @@ export namespace translate {
 
 }
 
+export namespace tts {
+	
+	export class SynthesizeResult {
+	    audioDataUri: string;
+	    voiceId: string;
+	    engine: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SynthesizeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.audioDataUri = source["audioDataUri"];
+	        this.voiceId = source["voiceId"];
+	        this.engine = source["engine"];
+	    }
+	}
+	export class VoiceInfo {
+	    id: string;
+	    name: string;
+	    language: string;
+	    gender: string;
+	    engine: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VoiceInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.language = source["language"];
+	        this.gender = source["gender"];
+	        this.engine = source["engine"];
+	    }
+	}
+
+}
+

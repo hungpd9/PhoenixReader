@@ -5,6 +5,7 @@ import {storage} from '../models';
 import {syncengine} from '../models';
 import {epub} from '../models';
 import {main} from '../models';
+import {tts} from '../models';
 import {library} from '../models';
 import {translate} from '../models';
 
@@ -56,6 +57,8 @@ export function ListCollections():Promise<Array<db.Collection>>;
 
 export function ListReadingHistory(arg1:string):Promise<Array<db.ReadingHistoryEntry>>;
 
+export function ListTTSVoices():Promise<Array<tts.VoiceInfo>>;
+
 export function OpenBook(arg1:string):Promise<library.OpenBookPayload>;
 
 export function OpenStorageFolder():Promise<void>;
@@ -77,6 +80,8 @@ export function SelectAndImportBooks():Promise<main.BatchImportResponse>;
 export function SetBookCollections(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function SyncCloudNow():Promise<syncengine.SyncReport>;
+
+export function SynthesizeTTS(arg1:string,arg2:string,arg3:number):Promise<tts.SynthesizeResult>;
 
 export function TogglePortableMode(arg1:boolean,arg2:boolean):Promise<storage.StorageInfo>;
 

@@ -291,3 +291,17 @@ export interface PairingQRResult {
   accountEmail: string
   includeToken: boolean
 }
+
+export interface TTSVoice {
+  id: string
+  name: string
+  language: string
+  gender: string
+  engine: 'edge' | 'system'
+}
+
+export interface TTSSynthesizeResult {
+  audioDataUri: string
+  voiceId: string
+  engine: string
+}

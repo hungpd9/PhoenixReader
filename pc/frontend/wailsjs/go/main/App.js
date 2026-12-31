@@ -98,6 +98,10 @@ export function ListReadingHistory(arg1) {
   return window['go']['main']['App']['ListReadingHistory'](arg1);
 }
 
+export function ListTTSVoices() {
+  return window['go']['main']['App']['ListTTSVoices']();
+}
+
 export function OpenBook(arg1) {
   return window['go']['main']['App']['OpenBook'](arg1);
 }
@@ -140,6 +144,10 @@ export function SetBookCollections(arg1, arg2) {
 
 export function SyncCloudNow() {
   return window['go']['main']['App']['SyncCloudNow']();
+}
+
+export function SynthesizeTTS(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SynthesizeTTS'](arg1, arg2, arg3);
 }
 
 export function TogglePortableMode(arg1, arg2) {
