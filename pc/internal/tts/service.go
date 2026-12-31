@@ -178,7 +178,11 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 	}
 
 	rateStr := formatSSMLRate(rate)
-	hashKey := cacheHashKey(voiceID, rateStr, cleaned)
+	cacheSalt := voiceID
+	if strings.HasPrefix(voiceID, "piper:viettiny-") {
+		cacheSalt = voiceID + ":v2"
+	}
+	hashKey := cacheHashKey(cacheSalt, rateStr, cleaned)
 
 	// 1. RAM cache (<1ms)
 	s.mu.RLock()

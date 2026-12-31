@@ -222,13 +222,12 @@ type piperDownloadState struct {
 // PiperManager manages on-demand downloads of sherpa-onnx runtime, espeak-ng-data,
 // Piper VITS voice models, and hosts the native offline TTS engine.
 type PiperManager struct {
-	mu             sync.RWMutex
-	baseDir        string
-	states         map[string]*piperDownloadState
-	engine         *piperNativeEngine
-	client         *http.Client
-	vietTinyLex    map[string]string
-	vietTinyTokens map[rune]int
+	mu          sync.RWMutex
+	baseDir     string
+	states      map[string]*piperDownloadState
+	engine      *piperNativeEngine
+	client      *http.Client
+	vietTinyLex map[string]string
 }
 
 func NewPiperManager(baseDir string) *PiperManager {
@@ -518,20 +517,20 @@ func (m *PiperManager) SynthesizeWAV(ctx context.Context, text, voiceID string, 
 	}
 	vdir := m.voiceDir(spec)
 	lexiconPath := ""
+	tokensPath := filepath.Join(vdir, "tokens.txt")
 	espeakDir := m.espeakDir()
 	inputText := normalized
 	if spec.ModelKind == "viettiny" {
-		// Convert Vietnamese/English words to IPA via VietTiny's 108k-word lexicon.txt,
-		// then encode IPA runes into pure-ASCII p<id> tokens matched by lexicon_sherpa.txt
-		// so sherpa-onnx v1.13.8 resolves every single token ID with 0% OOV.
-		lex, tokMap, sherpaLexPath, err := m.ensureVietTinyAssets(vdir)
+		// Map each Vietnamese/English word to a pure-ASCII word key w<idx> backed by
+		// lexicon_sherpa.txt ("w<idx> tok1 tok2 ..."). This keeps original tokens.txt intact
+		// so sherpa-onnx inserts space token (ID 16) ONLY between words, never between phonemes!
+		wordKeys, sherpaLexPath, err := m.ensureVietTinyWordLexicon(vdir)
 		if err != nil {
 			return nil, fmt.Errorf("nạp từ điển VietTiny lỗi: %w", err)
 		}
-		ipa := textToVietTinyIPA(normalized, lex)
-		inputText = encodeIPAToSherpaKeys(ipa, tokMap)
+		inputText = encodeTextToVietTinyKeys(normalized, wordKeys)
 		if inputText == "" {
-			return nil, errors.New("không chuyển được văn bản sang âm vị VietTiny")
+			return nil, errors.New("không chuyển được văn bản sang từ điển VietTiny")
 		}
 		lexiconPath = sherpaLexPath
 		espeakDir = ""
@@ -542,7 +541,7 @@ func (m *PiperManager) SynthesizeWAV(ctx context.Context, text, voiceID string, 
 		spec.ModelKey,
 		filepath.Join(vdir, spec.OnnxFileName),
 		lexiconPath,
-		filepath.Join(vdir, "tokens.txt"),
+		tokensPath,
 		espeakDir,
 		inputText,
 		spec.SpeakerID,
@@ -550,26 +549,25 @@ func (m *PiperManager) SynthesizeWAV(ctx context.Context, text, voiceID string, 
 	)
 }
 
-func (m *PiperManager) ensureVietTinyAssets(vdir string) (map[string]string, map[rune]int, string, error) {
-	sherpaLexPath := filepath.Join(vdir, "lexicon_sherpa.txt")
+func (m *PiperManager) ensureVietTinyWordLexicon(vdir string) (map[string]string, string, error) {
+	sherpaLexPath := filepath.Join(vdir, "lexicon_sherpa_words.txt")
 
 	m.mu.RLock()
-	if len(m.vietTinyLex) > 0 && len(m.vietTinyTokens) > 0 {
+	if len(m.vietTinyLex) > 0 {
 		if _, err := os.Stat(sherpaLexPath); err == nil {
-			lex, toks := m.vietTinyLex, m.vietTinyTokens
+			lex := m.vietTinyLex
 			m.mu.RUnlock()
-			return lex, toks, sherpaLexPath, nil
+			return lex, sherpaLexPath, nil
 		}
 	}
 	m.mu.RUnlock()
 
-	// 1. Parse tokens.txt -> map[rune]int & generate 2KB ASCII-keyed lexicon_sherpa.txt
+	// 1. Parse valid single-rune token symbols from tokens.txt
 	tokRaw, err := os.ReadFile(filepath.Join(vdir, "tokens.txt"))
 	if err != nil {
-		return nil, nil, "", err
+		return nil, "", err
 	}
-	toks := make(map[rune]int, 256)
-	var lexOut strings.Builder
+	validToks := make(map[rune]bool, 256)
 	for _, line := range strings.Split(string(tokRaw), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
@@ -579,70 +577,104 @@ func (m *PiperManager) ensureVietTinyAssets(vdir string) (map[string]string, map
 		if lastSpace <= 0 {
 			continue
 		}
-		sym := line[:lastSpace]
-		idStr := strings.TrimSpace(line[lastSpace+1:])
-		var id int
-		if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
-			continue
+		runes := []rune(line[:lastSpace])
+		if len(runes) == 1 && runes[0] != ' ' {
+			validToks[runes[0]] = true
 		}
-		runes := []rune(sym)
-		if len(runes) != 1 {
-			continue
-		}
-		r := runes[0]
-		toks[r] = id
-		if r != ' ' {
-			fmt.Fprintf(&lexOut, "p%d %s\n", id, sym)
-		}
-	}
-	if err := os.WriteFile(sherpaLexPath, []byte(lexOut.String()), 0o644); err != nil {
-		return nil, nil, "", err
 	}
 
-	// 2. Parse VietTiny's 108k-word lexicon.txt ("word || ipa")
+	// 2. Parse VietTiny's 108k-word lexicon.txt ("word || ipa") -> word -> "w<idx>" + lexicon_sherpa_words.txt
 	raw, err := os.ReadFile(filepath.Join(vdir, "lexicon.txt"))
 	if err != nil {
-		return nil, nil, "", err
+		return nil, "", err
 	}
-	lex := make(map[string]string, 110000)
+	wordToKey := make(map[string]string, 110000)
+	var lexOut strings.Builder
+	lexOut.Grow(len(raw) * 2)
+
+	idx := 0
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		idx := strings.Index(line, " || ")
-		if idx <= 0 {
+		sep := strings.Index(line, " || ")
+		if sep <= 0 {
 			continue
 		}
-		word := strings.TrimSpace(line[:idx])
-		ipa := strings.TrimSpace(line[idx+4:])
-		if word != "" && ipa != "" {
-			lex[word] = ipa
+		word := strings.TrimSpace(line[:sep])
+		ipa := strings.TrimSpace(line[sep+4:])
+		if word == "" || ipa == "" {
+			continue
 		}
+		if _, dup := wordToKey[word]; dup {
+			continue
+		}
+		var phs []string
+		for _, r := range ipa {
+			if validToks[r] {
+				phs = append(phs, string(r))
+			}
+		}
+		if len(phs) == 0 {
+			continue
+		}
+		key := fmt.Sprintf("w%d", idx)
+		idx++
+		wordToKey[word] = key
+		lexOut.WriteString(key)
+		for _, p := range phs {
+			lexOut.WriteByte(' ')
+			lexOut.WriteString(p)
+		}
+		lexOut.WriteByte('\n')
+	}
+
+	tmpPath := sherpaLexPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(lexOut.String()), 0o644); err != nil {
+		return nil, "", err
+	}
+	if err := os.Rename(tmpPath, sherpaLexPath); err != nil {
+		return nil, "", err
 	}
 
 	m.mu.Lock()
-	m.vietTinyLex = lex
-	m.vietTinyTokens = toks
+	m.vietTinyLex = wordToKey
 	m.mu.Unlock()
-	return lex, toks, sherpaLexPath, nil
+	return wordToKey, sherpaLexPath, nil
 }
 
-func encodeIPAToSherpaKeys(ipa string, tokMap map[rune]int) string {
+func encodeTextToVietTinyKeys(text string, wordKeys map[string]string) string {
 	var parts []string
-	for _, r := range ipa {
-		if r == ' ' {
-			// Preserve natural word pause via space token or punctuation
-			continue
+	var wordBuf strings.Builder
+
+	flushWord := func() {
+		if wordBuf.Len() == 0 {
+			return
 		}
-		if r == ',' || r == '.' || r == '!' || r == '?' || r == ';' || r == ':' {
-			parts = append(parts, string(r))
-			continue
-		}
-		if id, ok := tokMap[r]; ok {
-			parts = append(parts, fmt.Sprintf("p%d", id))
+		w := strings.ToLower(wordBuf.String())
+		wordBuf.Reset()
+		if key, ok := wordKeys[w]; ok {
+			parts = append(parts, key)
 		}
 	}
+
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			wordBuf.WriteRune(r)
+			continue
+		}
+		flushWord()
+		switch r {
+		case ',', '.', '!', '?':
+			parts = append(parts, string(r))
+		case ';', ':':
+			parts = append(parts, ",")
+		case '\n':
+			parts = append(parts, ".")
+		}
+	}
+	flushWord()
 	return strings.Join(parts, " ")
 }
 
