@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "PhoenixReader",
+  "outputfilename": "PhoenixReader",
+  "frontend:install": "bun install",
+  "frontend:build": "bun run build",
+  "frontend:dev:watcher": "bun run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "Phạm Duy Hưng",
+    "email": "hung.phamduy@sekisho-vn.com"
+  },
+  "info": {
+    "companyName": "PhoenixReader",
+    "productName": "PhoenixReader",
+    "productVersion": "0.2.0",
+    "copyright": "MIT License",
+    "comments": "Lightweight cross-platform ebook reader with Cloud Sync & TTS"
+  }
+}

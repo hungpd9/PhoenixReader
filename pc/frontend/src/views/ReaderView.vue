@@ -1,0 +1,1061 @@
+<script setup lang="ts">
+import {
+  Bookmark as BookmarkIcon,
+  ChevronLeft,
+  ChevronRight,
+  History,
+  Minus,
+  PanelLeft,
+  Redo2,
+  SlidersHorizontal,
+  Square,
+  Undo2,
+  X,
+} from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { api, windowControls } from '../api/bridge'
+import BookDetailsModal from '../components/BookDetailsModal.vue'
+import ReaderSettingsPopover from '../components/ReaderSettingsPopover.vue'
+import ReaderSidebar from '../components/ReaderSidebar.vue'
+import SelectionPopover from '../components/SelectionPopover.vue'
+import {
+  applyHighlightsToDOM,
+  extractSelectionAnchor,
+  findHighlightElement,
+  type SelectionAnchor,
+} from '../reader/highlightEngine'
+import { useAppStore } from '../stores/appStore'
+import type {
+  Bookmark,
+  ChapterContent,
+  Highlight,
+  HighlightColor,
+  HighlightStyle,
+  ReadingHistoryEntry,
+  SearchHit,
+} from '../types/models'
+
+const store = useAppStore()
+
+const payload = computed(() => store.activeBook!)
+const chapter = ref<ChapterContent>(payload.value.chapter)
+const chapterIndex = ref(payload.value.chapter.chapterIndex)
+const sidebarOpen = ref(store.settings.sidebarPinned)
+const settingsOpen = ref(false)
+const historyOpen = ref(false)
+const detailsOpen = ref(false)
+const loadingChapter = ref(false)
+
+// Forward stack for Redo after going back in 15-item history
+interface NavSnapshot {
+  chapterIndex: number
+  chapterHref: string
+  chapterTitle: string
+  charOffset: number
+  pageEstimate: number
+  excerpt: string
+}
+const forwardStack = ref<NavSnapshot[]>([])
+let burstOrigin: NavSnapshot | null = null
+let burstSteps = 0
+let burstTimer: number | undefined
+
+// Pagination state
+const viewportRef = ref<HTMLElement | null>(null)
+const proseRef = ref<HTMLElement | null>(null)
+const viewportWidth = ref(900)
+const viewportHeight = ref(680)
+const spreadIndex = ref(0)
+const totalSpreads = ref(1)
+
+// Selection Popover & Highlight state
+interface PopoverState {
+  open: boolean
+  x: number
+  y: number
+  placement: 'above' | 'below'
+  selectedText: string
+  anchor: SelectionAnchor | null
+  existingHighlightId: string | null
+  style: HighlightStyle
+  color: HighlightColor
+  note: string
+}
+
+const lastUsedStyle = ref<HighlightStyle>('highlight')
+const lastUsedColor = ref<HighlightColor>('yellow')
+const popover = ref<PopoverState>({
+  open: false,
+  x: 0,
+  y: 0,
+  placement: 'above',
+  selectedText: '',
+  anchor: null,
+  existingHighlightId: null,
+  style: 'highlight',
+  color: 'yellow',
+  note: '',
+})
+
+const sidebarSearchQuery = ref('')
+const sidebarSearchSeq = ref(0)
+
+const chapterHighlights = computed(() =>
+  (payload.value.highlights ?? []).filter((h) => !h.deleted && h.chapterIndex === chapterIndex.value),
+)
+
+let resizeObserver: ResizeObserver | null = null
+let progressTimer: number | undefined
+let wheelLock = false
+
+const isScrollMode = computed(() => store.settings.layoutMode === 'scroll')
+const effectiveTwoCol = computed(
+  () => store.settings.layoutMode === 'two-col' && viewportWidth.value >= 820,
+)
+const columnGap = computed(() => (effectiveTwoCol.value ? 64 : 40))
+
+const columnWidth = computed(() => {
+  if (effectiveTwoCol.value) {
+    return Math.max(240, Math.floor((viewportWidth.value - columnGap.value) / 2))
+  }
+  return Math.max(280, viewportWidth.value)
+})
+
+const stepWidth = computed(() => {
+  if (effectiveTwoCol.value) {
+    return columnWidth.value * 2 + columnGap.value * 2
+  }
+  return columnWidth.value + columnGap.value
+})
+
+const fontFamilyCSS = computed(() => {
+  switch (store.settings.fontFamily) {
+    case 'be-vietnam':
+      return '"Be Vietnam Pro", "Inter Variable", sans-serif'
+    case 'system':
+      return '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif'
+    default:
+      return '"Inter Variable", "Inter", "Be Vietnam Pro", system-ui, sans-serif'
+  }
+})
+
+const proseStyle = computed(() => {
+  const base: Record<string, string> = {
+    fontFamily: fontFamilyCSS.value,
+    fontSize: `${store.settings.fontSize}px`,
+    fontWeight: `${store.settings.fontWeight}`,
+    lineHeight: `${store.settings.lineHeight}`,
+    '--reader-paragraph-gap': `${store.settings.paragraphGap}px`,
+  }
+  if (!isScrollMode.value) {
+    base.height = `${viewportHeight.value}px`
+    base.columnWidth = `${columnWidth.value}px`
+    base.columnGap = `${columnGap.value}px`
+    base.columnFill = 'auto'
+    base.transform = `translateX(-${spreadIndex.value * stepWidth.value}px)`
+  }
+  return base
+})
+
+const currentPage = computed(() => {
+  const ch = chapter.value
+  if (totalSpreads.value <= 1) return ch.startPage
+  const ratio = spreadIndex.value / Math.max(1, totalSpreads.value - 1)
+  const offset = Math.round(ratio * Math.max(0, ch.pageCount - 1))
+  return Math.min(ch.totalPages, ch.startPage + offset)
+})
+
+const overallPercent = computed(() => {
+  const total = Math.max(1, payload.value.metadata.totalPages)
+  if (chapterIndex.value === 0 && spreadIndex.value === 0 && currentPage.value <= 1) {
+    return payload.value.book.progressPercent > 0 ? payload.value.book.progressPercent : 0
+  }
+  const pct = (currentPage.value / total) * 100
+  return Math.min(100, Math.max(0.1, Number(pct.toFixed(2))))
+})
+
+const formattedFooterPercent = computed(() => {
+  const pct = overallPercent.value
+  if (pct > 0 && pct < 1) return `${pct.toFixed(1)}%`
+  return `${Math.round(pct)}%`
+})
+
+const historyList = computed(() => payload.value.history ?? [])
+
+// Detect if current visible page/spread is already bookmarked
+const currentPageBookmark = computed<Bookmark | null>(() => {
+  const tol = effectiveTwoCol.value ? 1 : 0
+  return (
+    (payload.value.bookmarks ?? []).find(
+      (b) =>
+        !b.deleted &&
+        b.chapterIndex === chapterIndex.value &&
+        Math.abs(b.pageEstimate - currentPage.value) <= tol,
+    ) ?? null
+  )
+})
+
+function buildCurrentSnapshot(): NavSnapshot {
+  const ch = chapter.value
+  const approxOffset =
+    totalSpreads.value > 1 ? Math.floor((spreadIndex.value / totalSpreads.value) * ch.charCount) : 0
+  return {
+    chapterIndex: ch.chapterIndex,
+    chapterHref: ch.chapterHref,
+    chapterTitle: ch.chapterTitle,
+    charOffset: approxOffset,
+    pageEstimate: currentPage.value,
+    excerpt: ch.plainText.slice(approxOffset, approxOffset + 90).trim(),
+  }
+}
+
+async function recordHistoryPoint(snap?: NavSnapshot) {
+  const s = snap ?? buildCurrentSnapshot()
+  try {
+    const updated = await api.pushReadingHistory({
+      bookHash: payload.value.book.hash,
+      chapterIndex: s.chapterIndex,
+      chapterHref: s.chapterHref,
+      chapterTitle: s.chapterTitle,
+      charOffset: s.charOffset,
+      pageEstimate: s.pageEstimate,
+      excerpt: s.excerpt,
+    })
+    store.setHistory(updated ?? [])
+  } catch {
+    // non-fatal
+  }
+}
+
+function trackPageFlipBurst() {
+  if (!burstOrigin) {
+    burstOrigin = buildCurrentSnapshot()
+  }
+  burstSteps++
+  if (burstTimer) window.clearTimeout(burstTimer)
+  burstTimer = window.setTimeout(() => {
+    if (burstSteps >= 3 && burstOrigin) {
+      forwardStack.value = []
+      void recordHistoryPoint(burstOrigin)
+    }
+    burstOrigin = null
+    burstSteps = 0
+  }, 2200)
+}
+
+async function navigateToPosition(
+  targetChapterIndex: number,
+  targetCharOffset: number,
+  recordBeforeJump = true,
+) {
+  if (recordBeforeJump) {
+    forwardStack.value = []
+    await recordHistoryPoint()
+  }
+  if (targetChapterIndex !== chapterIndex.value) {
+    await loadChapter(targetChapterIndex, false)
+  } else {
+    closePopover()
+  }
+  await nextTick()
+  if (!isScrollMode.value && chapter.value.charCount > 0 && totalSpreads.value > 1) {
+    const ratio = targetCharOffset / chapter.value.charCount
+    spreadIndex.value = Math.min(totalSpreads.value - 1, Math.max(0, Math.floor(ratio * totalSpreads.value)))
+    scheduleProgressSave()
+  }
+}
+
+async function goBackHistory() {
+  const list = historyList.value
+  if (list.length === 0) return
+  const cur = buildCurrentSnapshot()
+  // Pick the newest history entry that differs from current location
+  const targetIdx = list.findIndex(
+    (h) => h.chapterIndex !== cur.chapterIndex || Math.abs(h.pageEstimate - cur.pageEstimate) > 0,
+  )
+  const target = targetIdx >= 0 ? list[targetIdx] : list[0]
+  forwardStack.value.push(cur)
+  // Rotate remaining history in UI until next push
+  store.setHistory(list.filter((h) => h.id !== target.id))
+  await navigateToPosition(target.chapterIndex, target.charOffset, false)
+  store.showToast(`Đã quay lại ${target.chapterTitle} · Tr. ${target.pageEstimate}`)
+}
+
+async function goForwardHistory() {
+  const next = forwardStack.value.pop()
+  if (!next) return
+  await recordHistoryPoint()
+  await navigateToPosition(next.chapterIndex, next.charOffset, false)
+}
+
+async function jumpToHistoryEntry(entry: ReadingHistoryEntry) {
+  historyOpen.value = false
+  await navigateToPosition(entry.chapterIndex, entry.charOffset, true)
+}
+
+async function jumpToBookmark(bm: Bookmark) {
+  await navigateToPosition(bm.chapterIndex, bm.charOffset, true)
+}
+
+async function handleSelectChapterFromTOC(targetIdx: number) {
+  if (targetIdx === chapterIndex.value) return
+  forwardStack.value = []
+  await recordHistoryPoint()
+  await loadChapter(targetIdx, false)
+}
+
+function formatHistoryTime(ts: number): string {
+  if (!ts) return ''
+  return new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+}
+
+async function recalcSpreads(jumpToLast = false) {
+  await nextTick()
+  if (!viewportRef.value || !proseRef.value || isScrollMode.value) return
+  const rect = viewportRef.value.getBoundingClientRect()
+  viewportWidth.value = Math.max(300, Math.floor(rect.width))
+  viewportHeight.value = Math.max(240, Math.floor(rect.height))
+
+  await nextTick()
+  const sw = proseRef.value.scrollWidth
+  const step = Math.max(1, stepWidth.value)
+  const count = Math.max(1, Math.ceil((sw + columnGap.value - 4) / step))
+  totalSpreads.value = count
+  if (jumpToLast) {
+    spreadIndex.value = count - 1
+  } else if (spreadIndex.value >= count) {
+    spreadIndex.value = count - 1
+  }
+}
+
+async function loadChapter(idx: number, jumpToEnd = false) {
+  const maxIdx = payload.value.metadata.chapterCount - 1
+  if (idx < 0 || idx > maxIdx || loadingChapter.value) return
+  closePopover()
+  loadingChapter.value = true
+  try {
+    const ch = await api.getChapter(payload.value.book.hash, idx)
+    chapter.value = ch
+    chapterIndex.value = idx
+    spreadIndex.value = 0
+    await nextTick()
+    renderChapterHighlights()
+    if (isScrollMode.value && viewportRef.value) {
+      viewportRef.value.scrollTop = 0
+    } else {
+      await recalcSpreads(jumpToEnd)
+    }
+    scheduleProgressSave()
+    if (!store.settings.sidebarPinned) {
+      sidebarOpen.value = false
+    }
+  } finally {
+    loadingChapter.value = false
+  }
+}
+
+function renderChapterHighlights() {
+  if (!proseRef.value) return
+  applyHighlightsToDOM(proseRef.value, chapterHighlights.value)
+}
+
+function closePopover() {
+  popover.value.open = false
+}
+
+function computePopoverCoords(rect: DOMRect): { x: number; y: number; placement: 'above' | 'below' } {
+  const centerX = rect.left + rect.width / 2
+  const clampedX = Math.min(window.innerWidth - 180, Math.max(180, centerX))
+  if (rect.top > 150) {
+    return { x: clampedX, y: rect.top - 10, placement: 'above' }
+  }
+  return { x: clampedX, y: rect.bottom + 10, placement: 'below' }
+}
+
+function handleProseMouseUp(e: MouseEvent) {
+  // Let the browser finalize selection before reading it
+  window.setTimeout(() => {
+    if (!proseRef.value) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      const anchor = extractSelectionAnchor(proseRef.value, sel)
+      if (anchor) {
+        const pos = computePopoverCoords(anchor.rect)
+        popover.value = {
+          open: true,
+          x: pos.x,
+          y: pos.y,
+          placement: pos.placement,
+          selectedText: anchor.textQuote.exact,
+          anchor,
+          existingHighlightId: null,
+          style: lastUsedStyle.value,
+          color: lastUsedColor.value,
+          note: '',
+        }
+        return
+      }
+    }
+
+    // Check if user clicked an existing highlight mark
+    const target = e.target as HTMLElement | null
+    const markEl = target?.closest('mark[data-highlight-id]') as HTMLElement | null
+    if (markEl?.dataset.highlightId) {
+      const hl = payload.value.highlights.find((h) => h.id === markEl.dataset.highlightId)
+      if (hl) {
+        const rect = markEl.getBoundingClientRect()
+        const pos = computePopoverCoords(rect)
+        popover.value = {
+          open: true,
+          x: pos.x,
+          y: pos.y,
+          placement: pos.placement,
+          selectedText: hl.textQuote.exact,
+          anchor: {
+            startOffset: hl.startOffset,
+            endOffset: hl.endOffset,
+            textQuote: hl.textQuote,
+            rect,
+          },
+          existingHighlightId: hl.id,
+          style: hl.style,
+          color: hl.color,
+          note: hl.note ?? '',
+        }
+        return
+      }
+    }
+
+    closePopover()
+  }, 10)
+}
+
+async function handleCopySelection() {
+  const text = popover.value.selectedText
+  if (!text) return
+  await navigator.clipboard.writeText(text)
+  store.showToast('Đã sao chép đoạn văn bản')
+  window.getSelection()?.removeAllRanges()
+  closePopover()
+}
+
+async function handleApplyHighlight(opts: {
+  style: HighlightStyle
+  color: HighlightColor
+  note?: string
+}) {
+  lastUsedStyle.value = opts.style
+  lastUsedColor.value = opts.color
+
+  const existingId = popover.value.existingHighlightId
+  const existing = existingId
+    ? payload.value.highlights.find((h) => h.id === existingId)
+    : undefined
+  const anchor = popover.value.anchor
+  if (!existing && !anchor) return
+
+  const saved = await api.saveHighlight({
+    id: existing?.id ?? '',
+    bookHash: payload.value.book.hash,
+    chapterHref: existing?.chapterHref ?? chapter.value.chapterHref,
+    chapterIndex: existing?.chapterIndex ?? chapterIndex.value,
+    startOffset: existing?.startOffset ?? anchor!.startOffset,
+    endOffset: existing?.endOffset ?? anchor!.endOffset,
+    textQuote: existing?.textQuote ?? anchor!.textQuote,
+    style: opts.style,
+    color: opts.color,
+    note: opts.note !== undefined ? opts.note : (existing?.note ?? ''),
+  })
+
+  const nextList = existing
+    ? payload.value.highlights.map((h) => (h.id === saved.id ? saved : h))
+    : [...payload.value.highlights, saved]
+  store.setHighlights(nextList)
+  popover.value.existingHighlightId = saved.id
+  popover.value.style = saved.style
+  popover.value.color = saved.color
+  popover.value.note = saved.note ?? ''
+
+  window.getSelection()?.removeAllRanges()
+  await nextTick()
+  renderChapterHighlights()
+}
+
+async function handleSaveNote(opts: { style: HighlightStyle; color: HighlightColor; note: string }) {
+  await handleApplyHighlight(opts)
+  store.showToast(opts.note ? 'Đã lưu ghi chú' : 'Đã cập nhật highlight')
+  closePopover()
+}
+
+async function handleDeleteActiveHighlight() {
+  const id = popover.value.existingHighlightId
+  if (!id) return
+  await removeHighlight(id)
+  closePopover()
+  store.showToast('Đã xóa highlight')
+}
+
+function handleSearchSelection(query: string) {
+  closePopover()
+  window.getSelection()?.removeAllRanges()
+  sidebarOpen.value = true
+  sidebarSearchQuery.value = query.slice(0, 80)
+  sidebarSearchSeq.value++
+}
+
+function handleSpeakSelection() {
+  store.showToast('Tính năng đọc thành tiếng (Edge Neural TTS) sẽ được bổ sung ở Phase 4')
+}
+
+async function jumpToHighlight(hl: Highlight) {
+  forwardStack.value = []
+  await recordHistoryPoint()
+  if (hl.chapterIndex !== chapterIndex.value) {
+    await loadChapter(hl.chapterIndex, false)
+  } else {
+    closePopover()
+  }
+  await nextTick()
+  renderChapterHighlights()
+  if (!proseRef.value || !viewportRef.value) return
+  const markEl = findHighlightElement(proseRef.value, hl.id)
+  if (!markEl) return
+
+  if (isScrollMode.value) {
+    markEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  } else {
+    // Compute which horizontal spread contains this highlight mark
+    const markRect = markEl.getBoundingClientRect()
+    const proseRect = proseRef.value.getBoundingClientRect()
+    const relativeLeft = markRect.left - proseRect.left
+    const targetSpread = Math.floor(Math.max(0, relativeLeft) / Math.max(1, stepWidth.value))
+    spreadIndex.value = Math.min(totalSpreads.value - 1, Math.max(0, targetSpread))
+    scheduleProgressSave()
+  }
+  markEl.classList.add('eb-hl-pulse')
+  window.setTimeout(() => markEl.classList.remove('eb-hl-pulse'), 1300)
+}
+
+async function jumpToSearchHit(hit: SearchHit) {
+  await navigateToPosition(hit.chapterIndex, hit.charOffset, true)
+}
+
+async function nextPage() {
+  closePopover()
+  if (isScrollMode.value) {
+    forwardStack.value = []
+    await recordHistoryPoint()
+    await loadChapter(chapterIndex.value + 1)
+    return
+  }
+  if (spreadIndex.value < totalSpreads.value - 1) {
+    trackPageFlipBurst()
+    spreadIndex.value++
+    scheduleProgressSave()
+  } else if (chapterIndex.value < payload.value.metadata.chapterCount - 1) {
+    forwardStack.value = []
+    await recordHistoryPoint()
+    await loadChapter(chapterIndex.value + 1, false)
+  }
+}
+
+async function prevPage() {
+  closePopover()
+  if (isScrollMode.value) {
+    forwardStack.value = []
+    await recordHistoryPoint()
+    await loadChapter(chapterIndex.value - 1)
+    return
+  }
+  if (spreadIndex.value > 0) {
+    trackPageFlipBurst()
+    spreadIndex.value--
+    scheduleProgressSave()
+  } else if (chapterIndex.value > 0) {
+    forwardStack.value = []
+    await recordHistoryPoint()
+    await loadChapter(chapterIndex.value - 1, true)
+  }
+}
+
+function scheduleProgressSave(immediate = false): Promise<void> {
+  if (progressTimer) window.clearTimeout(progressTimer)
+  const commit = async () => {
+    const active = store.activeBook
+    if (!active) return
+    const ch = chapter.value
+    const approxOffset =
+      totalSpreads.value > 1
+        ? Math.floor((spreadIndex.value / totalSpreads.value) * ch.charCount)
+        : 0
+    const excerpt = ch.plainText.slice(approxOffset, approxOffset + 40)
+    const pct = overallPercent.value
+    active.book.progressPercent = pct
+    active.book.currentChapter = ch.chapterIndex
+    active.book.currentCharOffset = approxOffset
+    try {
+      await api.saveProgress({
+        bookHash: active.book.hash,
+        chapterIndex: ch.chapterIndex,
+        chapterHref: ch.chapterHref,
+        chapterTitle: ch.chapterTitle,
+        charOffset: approxOffset,
+        progressPercent: pct,
+        textQuote: {
+          prefix: ch.plainText.slice(Math.max(0, approxOffset - 24), approxOffset),
+          exact: excerpt,
+          suffix: ch.plainText.slice(approxOffset + 40, approxOffset + 64),
+        },
+      })
+    } catch {
+      // silent background save
+    }
+  }
+  if (immediate) {
+    return commit()
+  }
+  progressTimer = window.setTimeout(() => {
+    void commit()
+  }, 500)
+  return Promise.resolve()
+}
+
+function handleScrollProgress() {
+  if (!isScrollMode.value || !viewportRef.value) return
+  const el = viewportRef.value
+  const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight)
+  const ratio = Math.min(1, Math.max(0, el.scrollTop / maxScroll))
+  totalSpreads.value = Math.max(2, chapter.value.pageCount)
+  spreadIndex.value = Math.round(ratio * (totalSpreads.value - 1))
+  void scheduleProgressSave()
+}
+
+async function toggleCurrentBookmark() {
+  const existing = currentPageBookmark.value
+  if (existing) {
+    await removeBookmark(existing.id)
+    store.showToast(`Đã bỏ đánh dấu trang ${existing.pageEstimate}`)
+    return
+  }
+  const ch = chapter.value
+  const approxOffset =
+    totalSpreads.value > 1 ? Math.floor((spreadIndex.value / totalSpreads.value) * ch.charCount) : 0
+  const excerpt = ch.plainText.slice(approxOffset, approxOffset + 120).trim()
+  const bm = await api.addBookmark({
+    bookHash: payload.value.book.hash,
+    chapterHref: ch.chapterHref,
+    chapterIndex: ch.chapterIndex,
+    chapterTitle: ch.chapterTitle,
+    charOffset: approxOffset,
+    pageEstimate: currentPage.value,
+    excerpt,
+  })
+  store.setBookmarks([bm, ...payload.value.bookmarks])
+  store.showToast(`Đã đánh dấu trang ${currentPage.value}`)
+}
+
+async function removeBookmark(id: string) {
+  await api.deleteBookmark(payload.value.book.hash, id)
+  store.setBookmarks(payload.value.bookmarks.filter((b) => b.id !== id))
+}
+
+async function removeHighlight(id: string) {
+  await api.deleteHighlight(payload.value.book.hash, id)
+  store.setHighlights(payload.value.highlights.filter((h) => h.id !== id))
+  await nextTick()
+  renderChapterHighlights()
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  const tag = (e.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  if (e.altKey && e.key === 'ArrowLeft') {
+    e.preventDefault()
+    void goBackHistory()
+    return
+  }
+  if (e.altKey && e.key === 'ArrowRight') {
+    e.preventDefault()
+    void goForwardHistory()
+    return
+  }
+  if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+    e.preventDefault()
+    void nextPage()
+  } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+    e.preventDefault()
+    void prevPage()
+  } else if (e.key === 'Escape') {
+    settingsOpen.value = false
+    historyOpen.value = false
+    detailsOpen.value = false
+    closePopover()
+  }
+}
+
+function handleWheel(e: WheelEvent) {
+  if (isScrollMode.value) return
+  if (wheelLock || Math.abs(e.deltaY) < 12) return
+  wheelLock = true
+  if (e.deltaY > 0) void nextPage()
+  else void prevPage()
+  window.setTimeout(() => {
+    wheelLock = false
+  }, 180)
+}
+
+async function handleBackToLibrary() {
+  await scheduleProgressSave(true)
+  await store.closeReader()
+}
+
+function togglePin() {
+  const next = !store.settings.sidebarPinned
+  void store.updateSettings({ sidebarPinned: next })
+  if (next) sidebarOpen.value = true
+}
+
+// Recalculate spreads whenever typography or layout changes
+watch(
+  () => [
+    store.settings.fontSize,
+    store.settings.lineHeight,
+    store.settings.fontFamily,
+    store.settings.layoutMode,
+    store.settings.paragraphGap,
+    sidebarOpen.value,
+  ],
+  () => {
+    void recalcSpreads(false)
+  },
+)
+
+onMounted(async () => {
+  window.addEventListener('keydown', handleKeydown)
+  if (viewportRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      void recalcSpreads(false)
+    })
+    resizeObserver.observe(viewportRef.value)
+  }
+  await nextTick()
+  renderChapterHighlights()
+  await recalcSpreads(false)
+  // Restore approximate spread within chapter from saved charOffset
+  if (payload.value.book.currentCharOffset > 0 && chapter.value.charCount > 0 && totalSpreads.value > 1) {
+    const ratio = payload.value.book.currentCharOffset / chapter.value.charCount
+    spreadIndex.value = Math.min(totalSpreads.value - 1, Math.max(0, Math.floor(ratio * totalSpreads.value)))
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  resizeObserver?.disconnect()
+  scheduleProgressSave(true)
+})
+</script>
+
+<template>
+  <div
+    class="relative flex h-full w-full overflow-hidden transition-colors duration-200"
+    :class="`reader-theme-${store.settings.theme}`"
+    style="background-color: var(--reader-bg); color: var(--reader-text)"
+    @mousedown="closePopover()"
+    @click="settingsOpen = false; historyOpen = false"
+  >
+    <!-- Left Sidebar (Pinned inline or Floating overlay) -->
+    <div
+      v-if="sidebarOpen"
+      :class="
+        store.settings.sidebarPinned
+          ? 'relative z-20 h-full shrink-0'
+          : 'absolute inset-y-0 left-0 z-30 h-full shadow-2xl'
+      "
+    >
+      <ReaderSidebar
+        :book="payload.book"
+        :metadata="payload.metadata"
+        :current-chapter-index="chapterIndex"
+        :current-page="currentPage"
+        :bookmarks="payload.bookmarks"
+        :highlights="payload.highlights"
+        :pinned="store.settings.sidebarPinned"
+        :is-current-page-bookmarked="Boolean(currentPageBookmark)"
+        :external-search-query="sidebarSearchQuery"
+        :external-search-seq="sidebarSearchSeq"
+        @back-to-library="handleBackToLibrary"
+        @toggle-sidebar="sidebarOpen = false"
+        @toggle-pin="togglePin"
+        @toggle-settings="settingsOpen = !settingsOpen"
+        @open-book-details="detailsOpen = true"
+        @select-chapter="handleSelectChapterFromTOC"
+        @select-bookmark="jumpToBookmark"
+        @select-highlight="jumpToHighlight"
+        @select-search-hit="jumpToSearchHit"
+        @toggle-bookmark="toggleCurrentBookmark"
+        @delete-bookmark="removeBookmark"
+        @delete-highlight="removeHighlight"
+      />
+    </div>
+
+    <!-- Main Reading Surface -->
+    <div class="relative flex min-w-0 flex-1 flex-col">
+      <!-- Subtle Minimal Header (matching Image 1) -->
+      <header class="drag-region flex h-11 shrink-0 items-center justify-between px-5">
+        <div class="no-drag flex min-w-0 items-center gap-2.5">
+          <button
+            v-if="!sidebarOpen"
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-70 transition hover:bg-white/10 hover:opacity-100"
+            title="Mở thanh bên"
+            @click="sidebarOpen = true"
+          >
+            <PanelLeft class="h-4 w-4" />
+          </button>
+          <span class="truncate text-[12px]" style="color: var(--reader-muted)">
+            {{ chapter.chapterTitle }}
+          </span>
+        </div>
+
+        <div class="no-drag relative flex items-center gap-1">
+          <!-- Back / Forward / 15-item Jump History -->
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-white/10 disabled:opacity-25"
+            :class="historyList.length > 0 ? 'opacity-75 hover:opacity-100' : ''"
+            :disabled="historyList.length === 0"
+            title="Quay lại vị trí trước (Alt+←)"
+            @click="goBackHistory"
+          >
+            <Undo2 class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            v-if="forwardStack.length > 0"
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-75 transition hover:bg-white/10 hover:opacity-100"
+            title="Tiến tới vị trí vừa quay lại (Alt+→)"
+            @click="goForwardHistory"
+          >
+            <Redo2 class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            class="flex h-7 items-center gap-1 rounded-md px-1.5 transition hover:bg-white/10"
+            :class="historyOpen ? 'bg-white/12 opacity-100' : 'opacity-65 hover:opacity-100'"
+            title="Lịch sử vị trí đọc (15 mốc gần nhất)"
+            @click.stop="historyOpen = !historyOpen; settingsOpen = false"
+          >
+            <History class="h-3.5 w-3.5" />
+            <span v-if="historyList.length > 0" class="text-[10.5px] tabular-nums opacity-80">
+              {{ historyList.length }}
+            </span>
+          </button>
+
+          <!-- Bookmark Toggle (Turns Filled Amber when Current Page is Bookmarked) -->
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-md transition hover:bg-white/10"
+            :class="
+              currentPageBookmark
+                ? 'bg-amber-400/15 text-amber-400 opacity-100'
+                : 'opacity-60 hover:opacity-100'
+            "
+            :title="currentPageBookmark ? 'Bỏ đánh dấu trang hiện tại' : 'Đánh dấu trang hiện tại'"
+            @click="toggleCurrentBookmark"
+          >
+            <BookmarkIcon
+              class="h-3.5 w-3.5 transition-colors"
+              :class="currentPageBookmark ? 'fill-amber-400 text-amber-400' : ''"
+            />
+          </button>
+          <button
+            v-if="!sidebarOpen"
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-60 transition hover:bg-white/10 hover:opacity-100"
+            title="Tùy chỉnh Font & Giao diện"
+            @click.stop="settingsOpen = !settingsOpen; historyOpen = false"
+          >
+            <SlidersHorizontal class="h-3.5 w-3.5" />
+          </button>
+
+          <!-- Jump History Popover (Last 15 Positions) -->
+          <div
+            v-if="historyOpen"
+            class="absolute top-9 right-24 z-40 w-76 rounded-xl border p-2 shadow-2xl backdrop-blur-md select-none"
+            style="background-color: var(--reader-sidebar); border-color: var(--reader-border); color: var(--reader-text)"
+            @click.stop
+          >
+            <div class="flex items-center justify-between px-2 py-1">
+              <span class="text-[12px] font-semibold">Lịch sử vị trí đọc (tối đa 15)</span>
+              <button class="rounded p-0.5 opacity-60 hover:opacity-100" @click="historyOpen = false">
+                <X class="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div class="mt-1 max-h-72 space-y-1 overflow-y-auto">
+              <p
+                v-if="historyList.length === 0"
+                class="py-6 text-center text-[11.5px]"
+                style="color: var(--reader-muted)"
+              >
+                Chưa có mốc lịch sử nào. Mốc cũ sẽ tự động lưu khi bạn chuyển chương hoặc nhảy trang.
+              </p>
+              <button
+                v-for="entry in historyList"
+                :key="entry.id"
+                class="block w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08]"
+                style="background-color: var(--reader-surface)"
+                @click="jumpToHistoryEntry(entry)"
+              >
+                <div class="flex items-center justify-between gap-2 text-[11.5px] font-medium">
+                  <span class="truncate">{{ entry.chapterTitle }}</span>
+                  <span class="shrink-0 text-[10.5px] tabular-nums" style="color: var(--reader-muted)">
+                    Tr. {{ entry.pageEstimate }} · {{ formatHistoryTime(entry.createdAt) }}
+                  </span>
+                </div>
+                <p v-if="entry.excerpt" class="mt-0.5 line-clamp-1 text-[11px]" style="color: var(--reader-muted)">
+                  {{ entry.excerpt }}
+                </p>
+              </button>
+            </div>
+          </div>
+
+          <div class="mx-1.5 h-3.5 w-px opacity-15" style="background-color: var(--reader-text)" />
+
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-60 hover:bg-white/10 hover:opacity-100"
+            title="Thu nhỏ"
+            @click="windowControls.minimise()"
+          >
+            <Minus class="h-3.5 w-3.5" />
+          </button>
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-60 hover:bg-white/10 hover:opacity-100"
+            title="Phóng to"
+            @click="windowControls.toggleMaximise()"
+          >
+            <Square class="h-3 w-3" />
+          </button>
+          <button
+            class="flex h-7 w-7 items-center justify-center rounded-md opacity-60 hover:bg-red-500/80 hover:text-white hover:opacity-100"
+            title="Đóng"
+            @click="windowControls.quit()"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      <!-- Settings Floating Popover -->
+      <div v-if="settingsOpen" class="absolute top-12 right-5 z-40">
+        <ReaderSettingsPopover
+          :settings="store.settings"
+          @update="store.updateSettings($event)"
+          @close="settingsOpen = false"
+        />
+      </div>
+
+      <!-- Reading Viewport -->
+      <div
+        class="group relative flex-1 overflow-hidden"
+        :style="{ paddingLeft: `${store.settings.pageMarginX}px`, paddingRight: `${store.settings.pageMarginX}px` }"
+        @wheel="handleWheel"
+      >
+        <!-- Left/Right Hover Page Buttons -->
+        <button
+          v-if="!isScrollMode && (spreadIndex > 0 || chapterIndex > 0)"
+          class="absolute top-1/2 left-1.5 z-10 flex h-12 w-8 -translate-y-1/2 items-center justify-center rounded-xl opacity-0 transition hover:bg-white/10 group-hover:opacity-60 hover:!opacity-100"
+          title="Trang trước (←)"
+          @click="prevPage"
+        >
+          <ChevronLeft class="h-5 w-5" />
+        </button>
+
+        <button
+          v-if="!isScrollMode && (spreadIndex < totalSpreads - 1 || chapterIndex < payload.metadata.chapterCount - 1)"
+          class="absolute top-1/2 right-1.5 z-10 flex h-12 w-8 -translate-y-1/2 items-center justify-center rounded-xl opacity-0 transition hover:bg-white/10 group-hover:opacity-60 hover:!opacity-100"
+          title="Trang sau (→)"
+          @click="nextPage"
+        >
+          <ChevronRight class="h-5 w-5" />
+        </button>
+
+        <!-- Paginated or Scroll Viewport -->
+        <div
+          ref="viewportRef"
+          class="h-full w-full"
+          :class="isScrollMode ? 'overflow-y-auto py-4' : 'overflow-hidden'"
+          @scroll.passive="handleScrollProgress"
+        >
+          <article
+            ref="proseRef"
+            class="reader-prose"
+            :class="
+              isScrollMode
+                ? 'mx-auto max-w-3xl pb-20'
+                : 'transition-transform duration-200 ease-out will-change-transform'
+            "
+            :style="proseStyle"
+            @mouseup="handleProseMouseUp"
+            v-html="chapter.bodyHtml"
+          />
+
+          <!-- Chapter nav buttons in Scroll mode -->
+          <div
+            v-if="isScrollMode"
+            class="mx-auto mt-8 mb-14 flex max-w-3xl items-center justify-between border-t pt-4"
+            style="border-color: var(--reader-border)"
+          >
+            <button
+              class="rounded-lg px-4 py-2 text-[13px] font-medium disabled:opacity-35"
+              style="background-color: var(--reader-surface)"
+              :disabled="chapterIndex <= 0"
+              @click="loadChapter(chapterIndex - 1)"
+            >
+              ← Chương trước
+            </button>
+            <button
+              class="rounded-lg px-4 py-2 text-[13px] font-medium disabled:opacity-35"
+              style="background-color: var(--reader-surface)"
+              :disabled="chapterIndex >= payload.metadata.chapterCount - 1"
+              @click="loadChapter(chapterIndex + 1)"
+            >
+              Chương tiếp →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtle Minimal Footer (matching Image 1: `359 / 5484`) -->
+      <footer
+        class="flex h-9 shrink-0 items-center justify-between px-6 text-[11.5px] tabular-nums"
+        style="color: var(--reader-muted)"
+      >
+        <span>{{ formattedFooterPercent }}</span>
+        <span>{{ currentPage }} / {{ payload.metadata.totalPages }}</span>
+      </footer>
+    </div>
+
+    <!-- Floating 2-Row Selection Popover (Copy, Highlight, Note, Search, Translate, TTS) -->
+    <SelectionPopover
+      v-if="popover.open"
+      :x="popover.x"
+      :y="popover.y"
+      :placement="popover.placement"
+      :selected-text="popover.selectedText"
+      :existing-highlight-id="popover.existingHighlightId"
+      :active-style="popover.style"
+      :active-color="popover.color"
+      :initial-note="popover.note"
+      @copy="handleCopySelection"
+      @apply-highlight="handleApplyHighlight"
+      @save-note="handleSaveNote"
+      @delete-highlight="handleDeleteActiveHighlight"
+      @search-in-book="handleSearchSelection"
+      @speak-from-here="handleSpeakSelection"
+      @close="closePopover"
+    />
+
+    <!-- Book Details & Edit Metadata Modal (from Sidebar Info button) -->
+    <BookDetailsModal
+      v-if="detailsOpen"
+      :book-hash="payload.book.hash"
+      @close="detailsOpen = false"
+    />
+  </div>
+</template>

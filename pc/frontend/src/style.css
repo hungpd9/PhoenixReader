@@ -1,0 +1,207 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource/be-vietnam-pro/400.css";
+@import "@fontsource/be-vietnam-pro/500.css";
+@import "@fontsource/be-vietnam-pro/600.css";
+@import "@fontsource/be-vietnam-pro/700.css";
+
+@layer base {
+  :root {
+    --font-ui: "Inter Variable", "Inter", "Be Vietnam Pro", "Segoe UI Variable", system-ui, -apple-system, sans-serif;
+    --bg-app: #1c1c1e;
+    --bg-sidebar: #222225;
+    --bg-elevated: #2a2a2e;
+    --bg-hover: #323236;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --text-primary: #e8e8ea;
+    --text-secondary: #a1a1aa;
+    --text-muted: #71717a;
+    --accent: #3b82f6;
+  }
+
+  html, body, #app {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-ui);
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    user-select: none;
+  }
+}
+
+/* Wails frameless drag region */
+.drag-region {
+  --wails-draggable: drag;
+}
+.no-drag {
+  --wails-draggable: no-drag;
+}
+
+/* Reading themes */
+.reader-theme-dark {
+  --reader-bg: #1c1c1e;
+  --reader-sidebar: #232326;
+  --reader-surface: #2c2c30;
+  --reader-text: #e5e5e7;
+  --reader-muted: #9898a0;
+  --reader-border: rgba(255, 255, 255, 0.08);
+}
+
+.reader-theme-oled {
+  --reader-bg: #000000;
+  --reader-sidebar: #0e0e10;
+  --reader-surface: #18181b;
+  --reader-text: #e4e4e7;
+  --reader-muted: #8a8a93;
+  --reader-border: rgba(255, 255, 255, 0.08);
+}
+
+.reader-theme-sepia {
+  --reader-bg: #f4ecd8;
+  --reader-sidebar: #ebe1c8;
+  --reader-surface: #e3d6b8;
+  --reader-text: #3b2f21;
+  --reader-muted: #7a6852;
+  --reader-border: rgba(59, 47, 33, 0.12);
+}
+
+.reader-theme-light {
+  --reader-bg: #fafafa;
+  --reader-sidebar: #f2f2f4;
+  --reader-surface: #e7e7eb;
+  --reader-text: #1c1c1e;
+  --reader-muted: #6b6b73;
+  --reader-border: rgba(0, 0, 0, 0.08);
+}
+
+/* EPUB chapter typography */
+.reader-prose {
+  color: var(--reader-text);
+  user-select: text;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+.reader-prose h1,
+.reader-prose h2,
+.reader-prose h3,
+.reader-prose h4 {
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: 0.25em;
+  margin-bottom: 0.85em;
+  color: var(--reader-text);
+  break-after: avoid;
+}
+
+.reader-prose h1 { font-size: 1.65em; }
+.reader-prose h2 { font-size: 1.35em; }
+.reader-prose h3 { font-size: 1.15em; }
+
+.reader-prose p {
+  margin-top: 0;
+  margin-bottom: var(--reader-paragraph-gap, 14px);
+  text-align: left;
+}
+
+.reader-prose img,
+.reader-prose svg {
+  max-width: 100%;
+  max-height: 75vh;
+  height: auto;
+  display: block;
+  margin: 1rem auto;
+  border-radius: 6px;
+  break-inside: avoid;
+}
+
+.reader-prose blockquote {
+  border-left: 3px solid var(--reader-muted);
+  padding-left: 1em;
+  margin: 1em 0;
+  opacity: 0.88;
+}
+
+.reader-prose a {
+  color: #60a5fa;
+  text-decoration: underline;
+}
+
+/* Text Highlight Styles (3 styles x 5 colors) */
+.eb-hl {
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: filter 0.15s ease, background-color 0.15s ease;
+}
+.eb-hl:hover {
+  filter: brightness(1.15);
+}
+
+/* 1. Filled background highlight */
+.eb-hl-highlight.eb-hl-red    { background-color: rgba(248, 113, 113, 0.30); }
+.eb-hl-highlight.eb-hl-yellow { background-color: rgba(250, 204, 21, 0.28); }
+.eb-hl-highlight.eb-hl-green  { background-color: rgba(74, 222, 128, 0.26); }
+.eb-hl-highlight.eb-hl-blue   { background-color: rgba(96, 165, 250, 0.30); }
+.eb-hl-highlight.eb-hl-purple { background-color: rgba(192, 132, 252, 0.30); }
+
+.reader-theme-light .eb-hl-highlight.eb-hl-yellow,
+.reader-theme-sepia .eb-hl-highlight.eb-hl-yellow {
+  background-color: rgba(250, 204, 21, 0.42);
+}
+
+/* 2. Solid underline */
+.eb-hl-underline {
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.eb-hl-underline.eb-hl-red    { text-decoration-color: #f87171; }
+.eb-hl-underline.eb-hl-yellow { text-decoration-color: #facc15; }
+.eb-hl-underline.eb-hl-green  { text-decoration-color: #4ade80; }
+.eb-hl-underline.eb-hl-blue   { text-decoration-color: #60a5fa; }
+.eb-hl-underline.eb-hl-purple { text-decoration-color: #c084fc; }
+
+/* 3. Wavy / squiggly underline */
+.eb-hl-squiggly {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.eb-hl-squiggly.eb-hl-red    { text-decoration-color: #f87171; }
+.eb-hl-squiggly.eb-hl-yellow { text-decoration-color: #facc15; }
+.eb-hl-squiggly.eb-hl-green  { text-decoration-color: #4ade80; }
+.eb-hl-squiggly.eb-hl-blue   { text-decoration-color: #60a5fa; }
+.eb-hl-squiggly.eb-hl-purple { text-decoration-color: #c084fc; }
+
+/* Note indicator & jump pulse */
+.eb-hl-has-note {
+  border-bottom: 1.5px dotted rgba(255, 255, 255, 0.45);
+}
+.eb-hl-pulse {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.42);
+}
