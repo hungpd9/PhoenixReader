@@ -659,15 +659,25 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- TAB 3: OFFLINE PIPER AI TTS -->
+      <!-- TAB 3: OFFLINE AI TTS -->
       <div v-if="activeTab === 'tts'" class="flex-1 overflow-y-auto p-5 space-y-4">
+        <div class="rounded-xl border border-amber-500/20 bg-amber-500/[0.06] p-4">
+          <div class="flex items-center gap-2 text-[13px] font-semibold text-amber-300">
+            <Headphones class="h-4 w-4" />
+            <span>ViVút AI (4 giọng tích hợp sẵn · 100% Offline)</span>
+          </div>
+          <p class="mt-1.5 text-[12px] leading-relaxed text-zinc-300">
+            Bốn giọng đọc truyện Bắc–Nam (<strong class="text-white">Mai Anh, Đức Trí, Kim Thành, Adam</strong>) đã tích hợp sẵn trong ứng dụng — chọn nghe ngay không cần tải thêm.
+          </p>
+        </div>
+
         <div class="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] p-4">
           <div class="flex items-center gap-2 text-[13px] font-semibold text-emerald-300">
             <Headphones class="h-4 w-4" />
-            <span>Giọng đọc AI 100% Offline (Sherpa-ONNX · Piper VITS)</span>
+            <span>VietTiny AI (Tải 1 lần 6.2 MB mở khóa 6 giọng Offline)</span>
           </div>
           <p class="mt-1.5 text-[12px] leading-relaxed text-zinc-300">
-            Chạy trực tiếp trên CPU máy tính — không cần mạng, không bao giờ rớt kết nối hay nhảy giọng, tốc độ tổng hợp ~0.3 giây/đoạn. Lần tải đầu tiên sẽ tự động tải kèm runtime Sherpa-ONNX (~8 MB) và eSpeak-NG (~9 MB).
+            Chạy trực tiếp trên CPU qua Sherpa-ONNX (~0.07 giây/đoạn), hỗ trợ đọc xen kẽ tiếng Việt & tiếng Anh. Lần tải đầu tiên sẽ tự tải kèm runtime Sherpa-ONNX (~8 MB).
           </p>
         </div>
 

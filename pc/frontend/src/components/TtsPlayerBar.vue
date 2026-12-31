@@ -18,7 +18,7 @@ defineProps<{
   rate: number
   currentIndex: number
   totalSentences: number
-  activeEngine: 'vivut' | 'piper' | 'edge' | 'system'
+  activeEngine: 'vivut' | 'piper' | 'system'
 }>()
 
 const emit = defineEmits<{
@@ -108,19 +108,15 @@ const speeds = [0.8, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0]
             ? 'bg-amber-500/20 text-amber-300'
             : activeEngine === 'piper'
               ? 'bg-emerald-500/20 text-emerald-300'
-              : activeEngine === 'edge'
-                ? 'bg-blue-500/20 text-blue-300'
-                : 'bg-white/10 text-zinc-300'
+              : 'bg-white/10 text-zinc-300'
         "
       >
         {{
           activeEngine === 'vivut'
             ? 'ViVút AI'
             : activeEngine === 'piper'
-              ? 'Offline AI'
-              : activeEngine === 'edge'
-                ? 'Neural'
-                : 'Offline'
+              ? 'VietTiny AI'
+              : 'Hệ thống'
         }}
       </span>
     </div>

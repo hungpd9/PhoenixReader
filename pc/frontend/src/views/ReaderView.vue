@@ -118,11 +118,11 @@ const ttsOpen = ref(false)
 const ttsPlaying = ref(false)
 const ttsLoading = ref(false)
 const ttsVoices = ref<TTSVoice[]>([])
-const ttsVoiceId = ref(store.settings.ttsVoice || 'vi-VN-HoaiMyNeural')
+const ttsVoiceId = ref(store.settings.ttsVoice || 'vivut:mai-anh')
 const ttsRate = ref(store.settings.ttsRate > 0 ? store.settings.ttsRate : 1.0)
 const ttsSentences = ref<ReadableSentence[]>([])
 const ttsIndex = ref(0)
-const ttsActiveEngine = ref<'vivut' | 'piper' | 'edge' | 'system'>('edge')
+const ttsActiveEngine = ref<'vivut' | 'piper' | 'system'>('vivut')
 let ttsAudio: HTMLAudioElement | null = null
 let ttsAudioBlobUrl: string | null = null
 let ttsAudioLoadedIdx = -1
@@ -594,8 +594,12 @@ function handleSearchSelection(query: string) {
 
 function pickDefaultVoiceForBook(voices: TTSVoice[], lang: string): string {
   const norm = (lang || 'vi').toLowerCase().split('-')[0]
-  const match = voices.find((v) => v.engine === 'edge' && v.language === norm)
-  return match?.id || voices[0]?.id || 'vi-VN-HoaiMyNeural'
+  if (norm === 'vi') {
+    const vivut = voices.find((v) => v.engine === 'vivut')
+    if (vivut) return vivut.id
+  }
+  const match = voices.find((v) => v.language === norm)
+  return match?.id || voices[0]?.id || 'vivut:mai-anh'
 }
 
 function dataUriToBlobUrl(dataUri: string): string {
@@ -821,11 +825,7 @@ async function playTtsAt(idx: number) {
       return
     }
 
-    ttsActiveEngine.value = voiceAtStart.startsWith('vivut:')
-      ? 'vivut'
-      : voiceAtStart.startsWith('piper:')
-        ? 'piper'
-        : 'edge'
+    ttsActiveEngine.value = voiceAtStart.startsWith('vivut:') ? 'vivut' : 'piper'
     ttsLoading.value = false
 
     const audio = new Audio(blobUrl)
@@ -870,11 +870,7 @@ async function playTtsAt(idx: number) {
         URL.revokeObjectURL(blobUrl)
         return
       }
-      ttsActiveEngine.value = ttsVoiceId.value.startsWith('vivut:')
-        ? 'vivut'
-        : ttsVoiceId.value.startsWith('piper:')
-          ? 'piper'
-          : 'edge'
+      ttsActiveEngine.value = ttsVoiceId.value.startsWith('vivut:') ? 'vivut' : 'piper'
       ttsLoading.value = false
       const audio = new Audio(blobUrl)
       ttsAudio = audio
@@ -934,7 +930,7 @@ function toggleTtsPlay() {
   }
   if (ttsPlaying.value) {
     ttsPlaying.value = false
-    if ((ttsActiveEngine.value === 'vivut' || ttsActiveEngine.value === 'edge' || ttsActiveEngine.value === 'piper') && ttsAudio && !ttsAudio.ended) {
+    if ((ttsActiveEngine.value === 'vivut' || ttsActiveEngine.value === 'piper') && ttsAudio && !ttsAudio.ended) {
       // Instant pause: keep loaded audio & exact playback position
       ttsAudio.pause()
       return

@@ -299,7 +299,7 @@ export interface TTSVoice {
   name: string
   language: string
   gender: string
-  engine: 'vivut' | 'piper' | 'edge' | 'system'
+  engine: 'vivut' | 'piper' | 'system'
 }
 
 export interface TTSSynthesizeResult {
