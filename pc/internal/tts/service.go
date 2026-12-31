@@ -259,22 +259,22 @@ func (s *Service) synthesizeEdgeWSOnce(ctx context.Context, text, voiceID, rateS
 		return nil, false, err
 	}
 
-	// 3. Collect binary MP3 audio frames until turn.end
+	// 3. Collect binary MP3 audio frames until explicit Path:turn.end
 	var audioBuf bytes.Buffer
 	pathAudioSep := []byte("Path:audio\r\n")
+	turnEnded := false
 
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			if audioBuf.Len() > 0 {
-				break
-			}
-			return nil, false, err
+			// Never return partial/truncated MP3 when the stream drops before Path:turn.end
+			return nil, false, fmt.Errorf("Edge TTS stream interrupted before turn.end: %w", err)
 		}
 		switch msgType {
 		case websocket.TextMessage:
 			if strings.Contains(string(data), "Path:turn.end") {
-				return audioBuf.Bytes(), false, nil
+				turnEnded = true
 			}
 		case websocket.BinaryMessage:
 			if len(data) < 2 {
@@ -288,7 +288,8 @@ func (s *Service) synthesizeEdgeWSOnce(ctx context.Context, text, voiceID, rateS
 				audioBuf.Write(data[idx+len(pathAudioSep):])
 			}
 		}
+		if turnEnded {
+			return audioBuf.Bytes(), false, nil
+		}
 	}
-
-	return audioBuf.Bytes(), false, nil
 }

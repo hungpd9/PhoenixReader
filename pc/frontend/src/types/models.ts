@@ -240,6 +240,8 @@ export interface ReaderSettings {
   libraryView: LibraryViewMode
   librarySort: LibrarySortBy
   libraryGroupBy: LibraryGroupBy
+  ttsVoice: string
+  ttsRate: number
 }
 
 export interface StorageInfo {

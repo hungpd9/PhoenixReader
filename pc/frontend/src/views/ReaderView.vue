@@ -117,15 +117,49 @@ const ttsOpen = ref(false)
 const ttsPlaying = ref(false)
 const ttsLoading = ref(false)
 const ttsVoices = ref<TTSVoice[]>([])
-const ttsVoiceId = ref('vi-VN-HoaiMyNeural')
-const ttsRate = ref(1.0)
+const ttsVoiceId = ref(store.settings.ttsVoice || 'vi-VN-HoaiMyNeural')
+const ttsRate = ref(store.settings.ttsRate > 0 ? store.settings.ttsRate : 1.0)
 const ttsSentences = ref<ReadableSentence[]>([])
 const ttsIndex = ref(0)
 const ttsActiveEngine = ref<'edge' | 'system'>('edge')
 let ttsAudio: HTMLAudioElement | null = null
+let activeSystemUtterance: SpeechSynthesisUtterance | null = null
 let ttsSessionId = 0
 let ttsPrefetchTimer: number | undefined
 const ttsPrefetchCache = new Map<string, Promise<string>>()
+const ttsLastOffsetMap = new Map<string, number>()
+
+function ttsPosKey(bookHash: string, chapIdx: number): string {
+  return `phoenix_tts_pos:${bookHash}:${chapIdx}`
+}
+
+function saveTtsPosition(bookHash: string, chapIdx: number, charOffset: number) {
+  const key = ttsPosKey(bookHash, chapIdx)
+  ttsLastOffsetMap.set(key, charOffset)
+  try {
+    localStorage.setItem(key, String(charOffset))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadTtsPosition(bookHash: string, chapIdx: number): number | null {
+  const key = ttsPosKey(bookHash, chapIdx)
+  if (ttsLastOffsetMap.has(key)) return ttsLastOffsetMap.get(key) ?? null
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw !== null) {
+      const n = Number(raw)
+      if (Number.isFinite(n) && n >= 0) {
+        ttsLastOffsetMap.set(key, n)
+        return n
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
 
 const chapterHighlights = computed(() =>
   (payload.value.highlights ?? []).filter((h) => !h.deleted && h.chapterIndex === chapterIndex.value),
@@ -571,6 +605,7 @@ function stopTtsAudioOnly() {
     ttsAudio.pause()
     ttsAudio.src = ''
   }
+  activeSystemUtterance = null
   window.speechSynthesis?.cancel()
 }
 
@@ -632,6 +667,30 @@ async function advanceTtsSentence() {
   store.showToast('Đã đọc hết sách')
 }
 
+function splitForSystemTts(text: string, maxLen = 170): string[] {
+  const parts: string[] = []
+  const rawSentences = text.match(/[^.!?\u2026;]+(?:[.!?\u2026;]+["”’)\]]*|$)/g) ?? [text]
+  for (const s of rawSentences) {
+    const trimmed = s.trim()
+    if (!trimmed) continue
+    if (trimmed.length <= maxLen) {
+      parts.push(trimmed)
+      continue
+    }
+    // Split overly long sentences on commas/spaces so WebView2 SAPI never truncates mid-utterance
+    let rest = trimmed
+    while (rest.length > maxLen) {
+      let cut = rest.lastIndexOf(',', maxLen)
+      if (cut < maxLen * 0.4) cut = rest.lastIndexOf(' ', maxLen)
+      if (cut <= 0) cut = maxLen
+      parts.push(rest.slice(0, cut + 1).trim())
+      rest = rest.slice(cut + 1).trim()
+    }
+    if (rest) parts.push(rest)
+  }
+  return parts.length > 0 ? parts : [text]
+}
+
 function speakWithSystemTTS(text: string, session: number) {
   if (!window.speechSynthesis) {
     ttsPlaying.value = false
@@ -641,18 +700,37 @@ function speakWithSystemTTS(text: string, session: number) {
   ttsActiveEngine.value = 'system'
   ttsLoading.value = false
   window.speechSynthesis.cancel()
-  const utter = new SpeechSynthesisUtterance(text)
-  utter.rate = ttsRate.value
-  utter.lang = payload.value.book.language?.startsWith('en') ? 'en-US' : 'vi-VN'
-  utter.onend = () => {
+
+  const segments = splitForSystemTts(text)
+  const lang = payload.value.book.language?.startsWith('en') ? 'en-US' : 'vi-VN'
+  let segIdx = 0
+
+  const speakNextSegment = () => {
     if (session !== ttsSessionId || !ttsPlaying.value) return
-    void advanceTtsSentence()
+    if (segIdx >= segments.length) {
+      activeSystemUtterance = null
+      void advanceTtsSentence()
+      return
+    }
+    const utter = new SpeechSynthesisUtterance(segments[segIdx])
+    utter.rate = ttsRate.value
+    utter.lang = lang
+    activeSystemUtterance = utter // Keep strong reference to prevent Chromium/WebView2 GC mid-speech
+    utter.onend = () => {
+      if (session !== ttsSessionId || !ttsPlaying.value) return
+      segIdx++
+      speakNextSegment()
+    }
+    utter.onerror = (ev) => {
+      if (session !== ttsSessionId) return
+      if (ev.error === 'canceled' || ev.error === 'interrupted') return
+      activeSystemUtterance = null
+      ttsPlaying.value = false
+    }
+    window.speechSynthesis.speak(utter)
   }
-  utter.onerror = () => {
-    if (session !== ttsSessionId) return
-    ttsPlaying.value = false
-  }
-  window.speechSynthesis.speak(utter)
+
+  speakNextSegment()
 }
 
 async function playTtsAt(idx: number) {
@@ -663,6 +741,7 @@ async function playTtsAt(idx: number) {
   ttsPlaying.value = true
 
   const sentence = ttsSentences.value[idx]
+  saveTtsPosition(payload.value.book.hash, chapterIndex.value, sentence.startOffset)
   const span = highlightTtsSentence(proseRef.value, sentence.startOffset, sentence.endOffset)
   scrollToTtsSpan(span)
 
@@ -681,7 +760,10 @@ async function playTtsAt(idx: number) {
     ttsActiveEngine.value = 'edge'
     ttsLoading.value = false
     if (!ttsAudio) ttsAudio = new Audio()
+    ttsAudio.onended = null
+    ttsAudio.onerror = null
     ttsAudio.src = audioDataUri
+    ttsAudio.currentTime = 0
     ttsAudio.onended = () => {
       if (session !== ttsSessionId || !ttsPlaying.value) return
       void advanceTtsSentence()
@@ -724,12 +806,18 @@ async function startTts(startCharOffset?: number) {
 
   let startIdx = 0
   if (startCharOffset !== undefined) {
-    const found = list.findIndex((s) => s.endOffset >= startCharOffset)
+    const found = list.findIndex((s) => s.endOffset > startCharOffset)
     if (found >= 0) startIdx = found
-  } else if (totalSpreads.value > 1 && chapter.value.charCount > 0) {
-    const approx = Math.floor((spreadIndex.value / totalSpreads.value) * chapter.value.charCount)
-    const found = list.findIndex((s) => s.endOffset >= approx)
-    if (found >= 0) startIdx = found
+  } else {
+    const savedOffset = loadTtsPosition(payload.value.book.hash, chapterIndex.value)
+    if (savedOffset !== null) {
+      const found = list.findIndex((s) => s.endOffset > savedOffset)
+      if (found >= 0) startIdx = found
+    } else if (totalSpreads.value > 1 && chapter.value.charCount > 0) {
+      const approx = Math.floor((spreadIndex.value / totalSpreads.value) * chapter.value.charCount)
+      const found = list.findIndex((s) => s.endOffset >= approx)
+      if (found >= 0) startIdx = found
+    }
   }
   await playTtsAt(startIdx)
 }
@@ -750,6 +838,7 @@ function toggleTtsPlay() {
 function handleTtsChangeVoice(voiceId: string) {
   ttsVoiceId.value = voiceId
   ttsPrefetchCache.clear()
+  void store.updateSettings({ ttsVoice: voiceId })
   if (ttsPlaying.value) {
     void playTtsAt(ttsIndex.value)
   }
@@ -758,6 +847,7 @@ function handleTtsChangeVoice(voiceId: string) {
 function handleTtsChangeRate(rate: number) {
   ttsRate.value = rate
   ttsPrefetchCache.clear()
+  void store.updateSettings({ ttsRate: rate })
   if (ttsPlaying.value) {
     void playTtsAt(ttsIndex.value)
   }
@@ -1015,7 +1105,15 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   api.listTTSVoices().then((voices) => {
     ttsVoices.value = voices ?? []
-    ttsVoiceId.value = pickDefaultVoiceForBook(ttsVoices.value, payload.value.book.language)
+    const savedVoice = store.settings.ttsVoice
+    if (savedVoice && ttsVoices.value.some((v) => v.id === savedVoice)) {
+      ttsVoiceId.value = savedVoice
+    } else {
+      ttsVoiceId.value = pickDefaultVoiceForBook(ttsVoices.value, payload.value.book.language)
+    }
+    if (store.settings.ttsRate > 0) {
+      ttsRate.value = store.settings.ttsRate
+    }
   }).catch(() => {})
   if (viewportRef.value) {
     resizeObserver = new ResizeObserver(() => {

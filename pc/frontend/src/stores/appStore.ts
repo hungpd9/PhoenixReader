@@ -29,6 +29,8 @@ const defaultSettings: ReaderSettings = {
   libraryView: 'grid',
   librarySort: 'activity',
   libraryGroupBy: 'none',
+  ttsVoice: '',
+  ttsRate: 1.0,
 }
 
 export const useAppStore = defineStore('app', () => {

@@ -163,6 +163,8 @@ type ReaderSettings struct {
 	LibraryView    string  `json:"libraryView"`    // "grid", "list"
 	LibrarySort    string  `json:"librarySort"`    // "activity", "last_read", "added_at", "title", "author", "progress"
 	LibraryGroupBy string  `json:"libraryGroupBy"` // "none", "status", "author"
+	TTSVoice       string  `json:"ttsVoice"`       // preferred voice ID ("" = auto by book language)
+	TTSRate        float64 `json:"ttsRate"`        // preferred playback rate (0.75..2.0)
 }
 
 // DefaultReaderSettings returns clean defaults matching the dark sans-serif aesthetic.
@@ -180,5 +182,7 @@ func DefaultReaderSettings() ReaderSettings {
 		LibraryView:    "grid",
 		LibrarySort:    "activity",
 		LibraryGroupBy: "none",
+		TTSVoice:       "",
+		TTSRate:        1.0,
 	}
 }
