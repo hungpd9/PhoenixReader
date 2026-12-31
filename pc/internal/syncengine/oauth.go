@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	OAuthCallbackAddr = "127.0.0.1:43821"
-	OAuthRedirectURI  = "http://127.0.0.1:43821/oauth/callback"
+	OAuthCallbackAddr = "localhost:43821"
+	OAuthRedirectURI  = "http://localhost:43821/oauth/callback"
 	AuthFileName      = "cloud_auth.json"
 )
 

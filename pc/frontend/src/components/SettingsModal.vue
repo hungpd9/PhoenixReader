@@ -499,7 +499,7 @@ onMounted(() => {
                 </button>
               </div>
               <p class="mt-1 font-mono text-[11.5px] text-blue-300">
-                {{ syncStatus?.redirectUri || 'http://127.0.0.1:43821/oauth/callback' }}
+                {{ syncStatus?.redirectUri || 'http://localhost:43821/oauth/callback' }}
               </p>
             </div>
 
