@@ -947,6 +947,221 @@ func (s *Store) EnqueueSync(bookHash, action string) error {
 	return err
 }
 
+func (s *Store) ListSyncQueue() ([]SyncQueueItem, error) {
+	rows, err := s.sqlDB.Query(`SELECT id, book_hash, action, created_at, attempts, last_error FROM sync_queue ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SyncQueueItem, 0)
+	for rows.Next() {
+		var it SyncQueueItem
+		if err := rows.Scan(&it.ID, &it.BookHash, &it.Action, &it.CreatedAt, &it.Attempts, &it.LastError); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteSyncQueueItem(id int64) error {
+	_, err := s.sqlDB.Exec(`DELETE FROM sync_queue WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) CountSyncQueue() int {
+	var n int
+	_ = s.sqlDB.QueryRow(`SELECT COUNT(*) FROM sync_queue`).Scan(&n)
+	return n
+}
+
+func (s *Store) MarkBookCloudSynced(hash string, synced bool) error {
+	_, err := s.sqlDB.Exec(`UPDATE books SET cloud_synced = ? WHERE hash = ?`, boolToInt(synced), hash)
+	return err
+}
+
+func (s *Store) MarkBookLocalFile(hash, localPath string, hasLocal bool) error {
+	_, err := s.sqlDB.Exec(`UPDATE books SET local_path = ?, has_local_file = ? WHERE hash = ?`, localPath, boolToInt(hasLocal), hash)
+	return err
+}
+
+func (s *Store) ListAllBooksIncludingDeleted() ([]Book, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT hash, title, author, language, description, publisher,
+			published_at, identifier, subjects_json, tags_json, series, series_index, format,
+			file_size, chapter_count, total_pages, local_path, cover_path,
+			has_local_file, cloud_synced, added_at, last_read_at, progress_percent,
+			current_chapter, current_char_offset, current_chapter_href, current_chapter_title,
+			updated_at, deleted
+		FROM books
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	books := make([]Book, 0)
+	for rows.Next() {
+		b, coverPath, err := scanBookRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if coverPath != "" {
+			b.HasCover = true
+			b.CoverURL = "/covers/" + b.Hash
+		}
+		books = append(books, *b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	colMap, err := s.getAllBookCollectionIDs()
+	if err != nil {
+		return nil, err
+	}
+	for i := range books {
+		if ids, ok := colMap[books[i].Hash]; ok {
+			books[i].CollectionIDs = ids
+		} else {
+			books[i].CollectionIDs = []string{}
+		}
+	}
+	return books, nil
+}
+
+func (s *Store) ListAllCollectionsIncludingDeleted() ([]Collection, error) {
+	rows, err := s.sqlDB.Query(`SELECT id, name, sort_order, created_at, updated_at, deleted FROM collections`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Collection, 0)
+	for rows.Next() {
+		var c Collection
+		var del int
+		if err := rows.Scan(&c.ID, &c.Name, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt, &del); err != nil {
+			return nil, err
+		}
+		c.Deleted = del != 0
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ApplySyncedCollection(c Collection) error {
+	_, err := s.sqlDB.Exec(`
+		INSERT INTO collections(id, name, sort_order, created_at, updated_at, deleted)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			sort_order = excluded.sort_order,
+			updated_at = excluded.updated_at,
+			deleted = excluded.deleted
+		WHERE excluded.updated_at >= collections.updated_at
+	`, c.ID, c.Name, c.SortOrder, c.CreatedAt, c.UpdatedAt, boolToInt(c.Deleted))
+	return err
+}
+
+func (s *Store) ListAllHighlightsIncludingDeleted(bookHash string) ([]Highlight, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT id, book_hash, chapter_href, chapter_index, start_offset, end_offset,
+			quote_prefix, quote_exact, quote_suffix, style, color, note, created_at, updated_at, deleted
+		FROM highlights WHERE book_hash = ?
+	`, bookHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Highlight, 0)
+	for rows.Next() {
+		var h Highlight
+		var del int
+		if err := rows.Scan(
+			&h.ID, &h.BookHash, &h.ChapterHref, &h.ChapterIndex, &h.StartOffset, &h.EndOffset,
+			&h.TextQuote.Prefix, &h.TextQuote.Exact, &h.TextQuote.Suffix,
+			&h.Style, &h.Color, &h.Note, &h.CreatedAt, &h.UpdatedAt, &del,
+		); err != nil {
+			return nil, err
+		}
+		h.Deleted = del != 0
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAllBookmarksIncludingDeleted(bookHash string) ([]Bookmark, error) {
+	rows, err := s.sqlDB.Query(`
+		SELECT id, book_hash, chapter_href, chapter_index, chapter_title, char_offset, page_estimate, excerpt, created_at, updated_at, deleted
+		FROM bookmarks WHERE book_hash = ?
+	`, bookHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Bookmark, 0)
+	for rows.Next() {
+		var bm Bookmark
+		var del int
+		if err := rows.Scan(&bm.ID, &bm.BookHash, &bm.ChapterHref, &bm.ChapterIndex, &bm.ChapterTitle, &bm.CharOffset, &bm.PageEstimate, &bm.Excerpt, &bm.CreatedAt, &bm.UpdatedAt, &del); err != nil {
+			return nil, err
+		}
+		bm.Deleted = del != 0
+		out = append(out, bm)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ApplySyncedHighlight(h Highlight) error {
+	_, err := s.sqlDB.Exec(`
+		INSERT INTO highlights(
+			id, book_hash, chapter_href, chapter_index, start_offset, end_offset,
+			quote_prefix, quote_exact, quote_suffix, style, color, note, created_at, updated_at, deleted
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			style = excluded.style,
+			color = excluded.color,
+			note = excluded.note,
+			updated_at = excluded.updated_at,
+			deleted = excluded.deleted
+		WHERE excluded.updated_at >= highlights.updated_at
+	`, h.ID, h.BookHash, h.ChapterHref, h.ChapterIndex, h.StartOffset, h.EndOffset,
+		h.TextQuote.Prefix, h.TextQuote.Exact, h.TextQuote.Suffix,
+		h.Style, h.Color, h.Note, h.CreatedAt, h.UpdatedAt, boolToInt(h.Deleted))
+	return err
+}
+
+func (s *Store) ApplySyncedBookmark(bm Bookmark) error {
+	_, err := s.sqlDB.Exec(`
+		INSERT INTO bookmarks(id, book_hash, chapter_href, chapter_index, chapter_title, char_offset, page_estimate, excerpt, created_at, updated_at, deleted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			chapter_href = excluded.chapter_href,
+			chapter_index = excluded.chapter_index,
+			chapter_title = excluded.chapter_title,
+			char_offset = excluded.char_offset,
+			page_estimate = excluded.page_estimate,
+			excerpt = excluded.excerpt,
+			updated_at = excluded.updated_at,
+			deleted = excluded.deleted
+		WHERE excluded.updated_at >= bookmarks.updated_at
+	`, bm.ID, bm.BookHash, bm.ChapterHref, bm.ChapterIndex, bm.ChapterTitle, bm.CharOffset, bm.PageEstimate, bm.Excerpt, bm.CreatedAt, bm.UpdatedAt, boolToInt(bm.Deleted))
+	return err
+}
+
+func (s *Store) ApplySyncedProgress(bookHash string, chapterIdx int, chapterHref, chapterTitle string, charOffset int, progressPercent float64, updatedAt int64) error {
+	_, err := s.sqlDB.Exec(`
+		UPDATE books SET
+			current_chapter = ?,
+			current_chapter_href = ?,
+			current_chapter_title = ?,
+			current_char_offset = ?,
+			progress_percent = ?,
+			last_read_at = MAX(last_read_at, ?),
+			updated_at = MAX(updated_at, ?)
+		WHERE hash = ? AND last_read_at <= ?
+	`, chapterIdx, chapterHref, chapterTitle, charOffset, progressPercent, updatedAt, updatedAt, bookHash, updatedAt)
+	return err
+}
+
 // --- Internal helpers ---
 
 type rowScanner interface {

@@ -10,6 +10,14 @@ export function ChooseAndChangeStorageDir(arg1) {
   return window['go']['main']['App']['ChooseAndChangeStorageDir'](arg1);
 }
 
+export function ConnectCloudProvider(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ConnectCloudProvider'](arg1, arg2, arg3);
+}
+
+export function CreateBookShareLink(arg1, arg2) {
+  return window['go']['main']['App']['CreateBookShareLink'](arg1, arg2);
+}
+
 export function CreateCollection(arg1) {
   return window['go']['main']['App']['CreateCollection'](arg1);
 }
@@ -34,6 +42,14 @@ export function DeleteHighlight(arg1, arg2) {
   return window['go']['main']['App']['DeleteHighlight'](arg1, arg2);
 }
 
+export function DisconnectCloudProvider() {
+  return window['go']['main']['App']['DisconnectCloudProvider']();
+}
+
+export function DownloadBookFromCloud(arg1) {
+  return window['go']['main']['App']['DownloadBookFromCloud'](arg1);
+}
+
 export function ExportBookDialog(arg1) {
   return window['go']['main']['App']['ExportBookDialog'](arg1);
 }
@@ -48,6 +64,10 @@ export function GetBookDetails(arg1) {
 
 export function GetChapter(arg1, arg2) {
   return window['go']['main']['App']['GetChapter'](arg1, arg2);
+}
+
+export function GetCloudSyncStatus() {
+  return window['go']['main']['App']['GetCloudSyncStatus']();
 }
 
 export function GetReaderSettings() {
@@ -114,6 +134,10 @@ export function SetBookCollections(arg1, arg2) {
   return window['go']['main']['App']['SetBookCollections'](arg1, arg2);
 }
 
+export function SyncCloudNow() {
+  return window['go']['main']['App']['SyncCloudNow']();
+}
+
 export function TogglePortableMode(arg1, arg2) {
   return window['go']['main']['App']['TogglePortableMode'](arg1, arg2);
 }
@@ -124,4 +148,8 @@ export function Translate(arg1, arg2, arg3) {
 
 export function UpdateBookMetadata(arg1) {
   return window['go']['main']['App']['UpdateBookMetadata'](arg1);
+}
+
+export function UploadBookToCloud(arg1) {
+  return window['go']['main']['App']['UploadBookToCloud'](arg1);
 }

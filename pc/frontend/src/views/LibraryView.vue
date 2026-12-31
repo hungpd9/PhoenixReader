@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
-import { windowControls } from '../api/bridge'
+import { api, windowControls } from '../api/bridge'
 import BookCard from '../components/BookCard.vue'
 import BookDetailsModal from '../components/BookDetailsModal.vue'
 import DeleteBookDialog from '../components/DeleteBookDialog.vue'
@@ -36,6 +36,8 @@ const shelfModalBook = ref<Book | null>(null)
 const detailsBookHash = ref<string | null>(null)
 const pendingDelete = ref<{ hashes: string[]; title?: string } | null>(null)
 const settingsModalOpen = ref(false)
+const settingsInitialTab = ref<'storage' | 'cloud'>('storage')
+const syncingCloud = ref(false)
 const newCollectionName = ref('')
 const creatingCollection = ref(false)
 const shelfBarOpen = ref(false)
@@ -138,6 +140,29 @@ async function submitNewCollection() {
   creatingCollection.value = false
 }
 
+async function handleCloudHeaderClick() {
+  if (syncingCloud.value) return
+  try {
+    const st = await api.getCloudSyncStatus()
+    if (!st.connected) {
+      settingsInitialTab.value = 'cloud'
+      settingsModalOpen.value = true
+      return
+    }
+    syncingCloud.value = true
+    const rep = await api.syncCloudNow()
+    await Promise.all([store.refreshCollections(), store.refreshBooks()])
+    store.showToast(
+      `Đồng bộ xong: ↑${rep.uploadedBooks} sách · ↓${rep.downloadedMeta} sách mới · ${rep.syncedStates} trạng thái`,
+      3500,
+    )
+  } catch (err) {
+    store.showToast(`Lỗi đồng bộ Cloud: ${String(err)}`, 4000)
+  } finally {
+    syncingCloud.value = false
+  }
+}
+
 async function toggleBookInCollection(book: Book, colId: string) {
   const set = new Set(book.collectionIds ?? [])
   if (set.has(colId)) set.delete(colId)
@@ -224,15 +249,16 @@ async function toggleBookInCollection(book: Book, colId: string) {
         <button
           class="flex h-8 w-8 items-center justify-center rounded-lg text-[#8e8e96] hover:bg-white/10 hover:text-white"
           title="Cài đặt Lưu trữ & Cloud Sync"
-          @click="settingsModalOpen = true"
+          @click="settingsInitialTab = 'storage'; settingsModalOpen = true"
         >
           <Settings class="h-4 w-4" />
         </button>
 
         <button
-          class="flex h-8 w-8 items-center justify-center rounded-lg text-[#8e8e96] hover:bg-white/10 hover:text-white"
-          title="Cloud Sync (Google Drive / Box — Phase 3)"
-          @click="settingsModalOpen = true"
+          class="flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 hover:text-white"
+          :class="syncingCloud ? 'animate-pulse text-blue-400' : 'text-[#8e8e96]'"
+          title="Đồng bộ Cloud ngay (Google Drive / Box)"
+          @click="handleCloudHeaderClick"
         >
           <Cloud class="h-4 w-4" />
         </button>
@@ -568,6 +594,7 @@ async function toggleBookInCollection(book: Book, colId: string) {
     <!-- Storage & Cloud Settings Modal -->
     <SettingsModal
       v-if="settingsModalOpen"
+      :initial-tab="settingsInitialTab"
       @close="settingsModalOpen = false"
     />
   </div>

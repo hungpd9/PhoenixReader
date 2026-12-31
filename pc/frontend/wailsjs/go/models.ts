@@ -720,6 +720,81 @@ export namespace storage {
 
 }
 
+export namespace syncengine {
+	
+	export class ShareLinkResult {
+	    url: string;
+	    expiresAt: number;
+	    provider: string;
+	    fileId: string;
+	    note?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareLinkResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.expiresAt = source["expiresAt"];
+	        this.provider = source["provider"];
+	        this.fileId = source["fileId"];
+	        this.note = source["note"];
+	    }
+	}
+	export class SyncReport {
+	    uploadedBooks: number;
+	    downloadedMeta: number;
+	    syncedStates: number;
+	    deletedRemote: number;
+	    completedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.uploadedBooks = source["uploadedBooks"];
+	        this.downloadedMeta = source["downloadedMeta"];
+	        this.syncedStates = source["syncedStates"];
+	        this.deletedRemote = source["deletedRemote"];
+	        this.completedAt = source["completedAt"];
+	    }
+	}
+	export class SyncStatus {
+	    connected: boolean;
+	    provider: string;
+	    accountEmail: string;
+	    syncing: boolean;
+	    lastSyncAt: number;
+	    lastError: string;
+	    pendingQueue: number;
+	    redirectUri: string;
+	    clientId: string;
+	    hasClientSecret: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.connected = source["connected"];
+	        this.provider = source["provider"];
+	        this.accountEmail = source["accountEmail"];
+	        this.syncing = source["syncing"];
+	        this.lastSyncAt = source["lastSyncAt"];
+	        this.lastError = source["lastError"];
+	        this.pendingQueue = source["pendingQueue"];
+	        this.redirectUri = source["redirectUri"];
+	        this.clientId = source["clientId"];
+	        this.hasClientSecret = source["hasClientSecret"];
+	    }
+	}
+
+}
+
 export namespace translate {
 	
 	export class Result {

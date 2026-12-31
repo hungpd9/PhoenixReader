@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import {
+  Check,
   Cloud,
+  CloudOff,
+  Copy,
   Database,
+  ExternalLink,
   FolderOpen,
   FolderSync,
   HardDrive,
@@ -14,18 +18,31 @@ import {
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/bridge'
 import { useAppStore } from '../stores/appStore'
-import type { StorageInfo } from '../types/models'
+import type { StorageInfo, SyncStatus } from '../types/models'
+
+const props = defineProps<{
+  initialTab?: 'storage' | 'cloud'
+}>()
 
 const emit = defineEmits<{
   close: []
 }>()
 
 const store = useAppStore()
-const activeTab = ref<'storage' | 'cloud'>('storage')
+const activeTab = ref<'storage' | 'cloud'>(props.initialTab || 'storage')
 const info = ref<StorageInfo | null>(null)
 const loading = ref(true)
 const migrating = ref(false)
 const moveExisting = ref(true)
+
+// Cloud Sync state
+const syncStatus = ref<SyncStatus | null>(null)
+const selectedProvider = ref<'gdrive' | 'box'>('gdrive')
+const clientIdInput = ref('')
+const clientSecretInput = ref('')
+const connectingCloud = ref(false)
+const syncingNow = ref(false)
+const copiedRedirect = ref(false)
 
 const modeBadge = computed(() => {
   switch (info.value?.mode) {
@@ -103,8 +120,83 @@ async function togglePortable() {
   }
 }
 
+async function refreshSyncStatus() {
+  try {
+    const st = await api.getCloudSyncStatus()
+    syncStatus.value = st
+    if (st.provider === 'box' || st.provider === 'gdrive') {
+      selectedProvider.value = st.provider
+    }
+    if (st.clientId && !clientIdInput.value) {
+      clientIdInput.value = st.clientId
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function connectCloud() {
+  if (!clientIdInput.value.trim()) {
+    store.showToast('Vui lòng nhập OAuth Client ID')
+    return
+  }
+  connectingCloud.value = true
+  try {
+    const st = await api.connectCloudProvider(
+      selectedProvider.value,
+      clientIdInput.value.trim(),
+      clientSecretInput.value.trim(),
+    )
+    syncStatus.value = st
+    store.showToast(`Đã kết nối ${selectedProvider.value === 'box' ? 'Box.com' : 'Google Drive'} thành công!`)
+    await runSyncNow()
+  } catch (err) {
+    store.showToast(`Kết nối thất bại: ${String(err)}`, 4500)
+    await refreshSyncStatus()
+  } finally {
+    connectingCloud.value = false
+  }
+}
+
+async function disconnectCloud() {
+  await api.disconnectCloudProvider()
+  await refreshSyncStatus()
+  store.showToast('Đã ngắt kết nối tài khoản Cloud')
+}
+
+async function runSyncNow() {
+  syncingNow.value = true
+  try {
+    const rep = await api.syncCloudNow()
+    await Promise.all([refreshSyncStatus(), store.refreshCollections(), store.refreshBooks()])
+    store.showToast(
+      `Đồng bộ xong: ↑${rep.uploadedBooks} sách · ↓${rep.downloadedMeta} sách mới · ${rep.syncedStates} trạng thái`,
+      3600,
+    )
+  } catch (err) {
+    store.showToast(`Lỗi đồng bộ: ${String(err)}`, 4200)
+    await refreshSyncStatus()
+  } finally {
+    syncingNow.value = false
+  }
+}
+
+async function copyRedirectUri() {
+  if (!syncStatus.value?.redirectUri) return
+  await navigator.clipboard.writeText(syncStatus.value.redirectUri)
+  copiedRedirect.value = true
+  window.setTimeout(() => {
+    copiedRedirect.value = false
+  }, 1500)
+}
+
+function formatSyncTime(ts: number): string {
+  if (!ts) return 'Chưa đồng bộ lần nào'
+  return new Date(ts).toLocaleString('vi-VN')
+}
+
 onMounted(() => {
-  void refreshInfo()
+  void Promise.all([refreshInfo(), refreshSyncStatus()])
 })
 </script>
 
@@ -289,15 +381,149 @@ onMounted(() => {
         </template>
       </div>
 
-      <!-- TAB 2: CLOUD SYNC (Phase 3 preview) -->
-      <div v-else class="flex-1 p-6 text-center">
-        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-500/15 text-blue-400">
-          <Cloud class="h-6 w-6" />
+      <!-- TAB 2: CLOUD SYNC (Google Drive & Box.com) -->
+      <div v-else class="flex-1 overflow-y-auto p-5 space-y-4">
+        <!-- Connected State -->
+        <div
+          v-if="syncStatus?.connected"
+          class="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 space-y-3"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                <Cloud class="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <p class="text-[13.5px] font-semibold text-white">
+                  {{ syncStatus.provider === 'box' ? 'Box.com' : 'Google Drive' }}
+                  <span class="ml-1.5 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10.5px] text-emerald-300">
+                    Đã kết nối
+                  </span>
+                </p>
+                <p class="text-[12px] text-zinc-400">
+                  {{ syncStatus.accountEmail || 'Tài khoản đã xác thực OAuth 2.0' }}
+                </p>
+              </div>
+            </div>
+
+            <button
+              class="flex items-center gap-1.5 rounded-lg bg-white/8 px-2.5 py-1.5 text-[12px] text-rose-300 hover:bg-rose-500/15"
+              @click="disconnectCloud"
+            >
+              <CloudOff class="h-3.5 w-3.5" />
+              <span>Ngắt kết nối</span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5 text-[12px]">
+            <div class="rounded-lg bg-black/25 px-3 py-2">
+              <span class="text-zinc-400">Lần đồng bộ gần nhất</span>
+              <p class="mt-0.5 font-medium text-zinc-200">{{ formatSyncTime(syncStatus.lastSyncAt) }}</p>
+            </div>
+            <div class="rounded-lg bg-black/25 px-3 py-2">
+              <span class="text-zinc-400">Hàng đợi chờ đẩy</span>
+              <p class="mt-0.5 font-medium text-zinc-200">{{ syncStatus.pendingQueue }} tác vụ</p>
+            </div>
+          </div>
+
+          <p v-if="syncStatus.lastError" class="rounded-lg bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-300">
+            Lỗi gần nhất: {{ syncStatus.lastError }}
+          </p>
+
+          <button
+            class="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-[13px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
+            :disabled="syncingNow"
+            @click="runSyncNow"
+          >
+            <Loader2 v-if="syncingNow" class="h-4 w-4 animate-spin" />
+            <RefreshCw v-else class="h-4 w-4" />
+            <span>{{ syncingNow ? 'Đang đồng bộ thư viện & ghi chú...' : 'Đồng bộ ngay' }}</span>
+          </button>
         </div>
-        <h3 class="mt-3 text-[15px] font-semibold text-white">Đồng bộ Google Drive & Box.com</h3>
-        <p class="mx-auto mt-1.5 max-w-md text-[12.5px] leading-relaxed text-zinc-400">
-          Sắp triển khai ở <strong>Phase 3</strong>: kết nối OAuth 2.0 không cần server riêng, tự kiểm tra &amp; đẩy sách chưa có trên Cloud theo SHA-256, đồng bộ tiến độ/highlight/note/bookmark với Android, và chia sẻ link có thời hạn.
-        </p>
+
+        <!-- Disconnected: OAuth 2.0 PKCE Setup Form -->
+        <div v-else class="space-y-4">
+          <div class="flex gap-2 rounded-xl bg-[#1b1b1e] p-1 ring-1 ring-white/10">
+            <button
+              class="flex-1 rounded-lg py-2 text-[12.5px] font-medium transition"
+              :class="selectedProvider === 'gdrive' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-white'"
+              @click="selectedProvider = 'gdrive'"
+            >
+              Google Drive (15GB Free)
+            </button>
+            <button
+              class="flex-1 rounded-lg py-2 text-[12.5px] font-medium transition"
+              :class="selectedProvider === 'box' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-white'"
+              @click="selectedProvider = 'box'"
+            >
+              Box.com (10GB Free + Expiring Link)
+            </button>
+          </div>
+
+          <div class="space-y-3 rounded-xl border border-white/10 bg-[#1b1b1e] p-4 select-text">
+            <div>
+              <label class="mb-1 block text-[12px] text-zinc-300">OAuth Client ID</label>
+              <input
+                v-model="clientIdInput"
+                type="text"
+                :placeholder="selectedProvider === 'gdrive' ? 'xxxx.apps.googleusercontent.com' : 'Box Client ID'"
+                class="w-full rounded-lg bg-[#26262a] px-3 py-2 text-[12.5px] text-white outline-none ring-1 ring-white/10 focus:ring-blue-500/60"
+              />
+            </div>
+
+            <div>
+              <label class="mb-1 block text-[12px] text-zinc-300">
+                Client Secret
+                <span class="text-zinc-500">
+                  ({{ selectedProvider === 'box' ? 'Bắt buộc cho Box OAuth' : 'Tùy chọn cho Desktop App' }})
+                </span>
+              </label>
+              <input
+                v-model="clientSecretInput"
+                type="password"
+                placeholder="Client Secret"
+                class="w-full rounded-lg bg-[#26262a] px-3 py-2 text-[12.5px] text-white outline-none ring-1 ring-white/10 focus:ring-blue-500/60"
+              />
+            </div>
+
+            <div class="rounded-lg bg-black/30 p-3 text-[11.5px] text-zinc-400">
+              <div class="flex items-center justify-between gap-2">
+                <span>Redirect URI cấu hình trên {{ selectedProvider === 'box' ? 'Box Developer Console' : 'Google Cloud Console' }}:</span>
+                <button
+                  class="flex items-center gap-1 rounded px-2 py-0.5 text-zinc-200 hover:bg-white/10"
+                  @click="copyRedirectUri"
+                >
+                  <Check v-if="copiedRedirect" class="h-3 w-3 text-emerald-400" />
+                  <Copy v-else class="h-3 w-3" />
+                  <span>{{ copiedRedirect ? 'Đã chép' : 'Chép' }}</span>
+                </button>
+              </div>
+              <p class="mt-1 font-mono text-[11.5px] text-blue-300">
+                {{ syncStatus?.redirectUri || 'http://127.0.0.1:43821/oauth/callback' }}
+              </p>
+            </div>
+
+            <button
+              class="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-[13px] font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
+              :disabled="connectingCloud"
+              @click="connectCloud"
+            >
+              <Loader2 v-if="connectingCloud" class="h-4 w-4 animate-spin" />
+              <ExternalLink v-else class="h-4 w-4" />
+              <span>
+                {{
+                  connectingCloud
+                    ? 'Đang chờ đăng nhập trên trình duyệt...'
+                    : `Kết nối ${selectedProvider === 'box' ? 'Box.com' : 'Google Drive'}`
+                }}
+              </span>
+            </button>
+          </div>
+
+          <p class="text-[11.5px] leading-relaxed text-zinc-500">
+            Dữ liệu đồng bộ trực tiếp vào thư mục <code class="text-zinc-300">/PhoenixReader/</code> trên Cloud cá nhân của bạn — không qua bất kỳ máy chủ trung gian nào. Khi import hoặc mở sách, app tự kiểm tra và đẩy sách chưa có lên Cloud theo SHA-256.
+          </p>
+        </div>
       </div>
     </div>
   </div>

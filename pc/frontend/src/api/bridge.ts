@@ -13,7 +13,10 @@ import type {
   ReaderSettings,
   ReadingHistoryEntry,
   SearchHit,
+  ShareLinkResult,
   StorageInfo,
+  SyncReport,
+  SyncStatus,
   TranslateResult,
 } from '../types/models'
 
@@ -49,6 +52,13 @@ interface WailsAppBindings {
   OpenStorageFolder(): Promise<void>
   ChooseAndChangeStorageDir(moveExisting: boolean): Promise<StorageInfo | null>
   TogglePortableMode(enable: boolean, moveExisting: boolean): Promise<StorageInfo>
+  GetCloudSyncStatus(): Promise<SyncStatus>
+  ConnectCloudProvider(provider: string, clientId: string, clientSecret: string): Promise<SyncStatus>
+  DisconnectCloudProvider(): Promise<void>
+  SyncCloudNow(): Promise<SyncReport>
+  UploadBookToCloud(hash: string): Promise<boolean>
+  DownloadBookFromCloud(hash: string): Promise<void>
+  CreateBookShareLink(hash: string, ttlHours: number): Promise<ShareLinkResult>
 }
 
 interface WailsRuntime {
@@ -109,6 +119,15 @@ export const api = {
     getApp().ChooseAndChangeStorageDir(moveExisting),
   togglePortableMode: (enable: boolean, moveExisting: boolean) =>
     getApp().TogglePortableMode(enable, moveExisting),
+  getCloudSyncStatus: () => getApp().GetCloudSyncStatus(),
+  connectCloudProvider: (provider: string, clientId: string, clientSecret: string) =>
+    getApp().ConnectCloudProvider(provider, clientId, clientSecret),
+  disconnectCloudProvider: () => getApp().DisconnectCloudProvider(),
+  syncCloudNow: () => getApp().SyncCloudNow(),
+  uploadBookToCloud: (hash: string) => getApp().UploadBookToCloud(hash),
+  downloadBookFromCloud: (hash: string) => getApp().DownloadBookFromCloud(hash),
+  createBookShareLink: (hash: string, ttlHours: number) =>
+    getApp().CreateBookShareLink(hash, ttlHours),
 }
 
 export const windowControls = {

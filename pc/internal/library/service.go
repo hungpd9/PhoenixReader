@@ -90,6 +90,18 @@ func (s *Service) DataDir() string {
 	return s.dataDir
 }
 
+func (s *Service) BooksDir() string {
+	return s.booksDir
+}
+
+func (s *Service) CoversDir() string {
+	return s.coversDir
+}
+
+func (s *Service) Store() *db.Store {
+	return s.store
+}
+
 // ImportEPUB imports any supported ebook/document file, deduplicating by SHA-256 content hash.
 func (s *Service) ImportEPUB(srcPath string) (*ImportResult, error) {
 	format := formats.FormatFromPath(srcPath)

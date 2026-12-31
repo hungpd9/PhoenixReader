@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   CloudDownload,
   CloudUpload,
+  Copy,
   Download,
   FileText,
+  Loader2,
   Menu,
   Pencil,
   Save,
@@ -16,7 +19,7 @@ import {
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/bridge'
 import { useAppStore } from '../stores/appStore'
-import type { Book, DeleteBookOptions } from '../types/models'
+import type { Book, DeleteBookOptions, ShareLinkResult } from '../types/models'
 import DeleteBookDialog from './DeleteBookDialog.vue'
 
 const props = defineProps<{
@@ -37,6 +40,11 @@ const metaExpanded = ref(true)
 const seriesExpanded = ref(true)
 const extraMenuOpen = ref(false)
 const deleteDialogOpen = ref(false)
+const cloudBusy = ref(false)
+const shareModalOpen = ref(false)
+const shareTtlHours = ref(24)
+const shareResult = ref<ShareLinkResult | null>(null)
+const copiedShareUrl = ref(false)
 
 // Editable form state
 const form = ref({
@@ -191,6 +199,57 @@ async function handleConfirmDelete(opts: DeleteBookOptions) {
   emit('deleted')
   emit('close')
 }
+
+async function handleCloudUpload() {
+  if (!book.value || cloudBusy.value) return
+  cloudBusy.value = true
+  try {
+    const uploaded = await api.uploadBookToCloud(book.value.hash)
+    book.value = await api.getBookDetails(book.value.hash)
+    await store.refreshBooks()
+    store.showToast(uploaded ? 'Đã tải sách lên Cloud thành công' : 'Sách đã có sẵn trên Cloud')
+  } catch (err) {
+    store.showToast(`Lỗi tải lên Cloud: ${String(err)}`, 4000)
+  } finally {
+    cloudBusy.value = false
+  }
+}
+
+async function handleCloudDownload() {
+  if (!book.value || cloudBusy.value) return
+  cloudBusy.value = true
+  try {
+    await api.downloadBookFromCloud(book.value.hash)
+    book.value = await api.getBookDetails(book.value.hash)
+    await store.refreshBooks()
+    store.showToast('Đã tải sách từ Cloud về máy thành công')
+  } catch (err) {
+    store.showToast(`Lỗi tải từ Cloud: ${String(err)}`, 4000)
+  } finally {
+    cloudBusy.value = false
+  }
+}
+
+async function generateShareLink() {
+  if (!book.value || cloudBusy.value) return
+  cloudBusy.value = true
+  try {
+    shareResult.value = await api.createBookShareLink(book.value.hash, shareTtlHours.value)
+  } catch (err) {
+    store.showToast(`Không tạo được link chia sẻ: ${String(err)}`, 4200)
+  } finally {
+    cloudBusy.value = false
+  }
+}
+
+async function copyShareUrl() {
+  if (!shareResult.value?.url) return
+  await navigator.clipboard.writeText(shareResult.value.url)
+  copiedShareUrl.value = true
+  window.setTimeout(() => {
+    copiedShareUrl.value = false
+  }, 1500)
+}
 </script>
 
 <template>
@@ -255,17 +314,21 @@ async function handleConfirmDelete(opts: DeleteBookOptions) {
               </button>
 
               <button
-                class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/10 hover:text-white"
-                title="Tải xuống từ Cloud (Phase 3)"
-                @click="store.showToast('Tải sách từ Google Drive / Box sẽ kích hoạt ở Phase 3')"
+                class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+                :disabled="cloudBusy"
+                title="Tải xuống từ Cloud"
+                @click="handleCloudDownload"
               >
-                <CloudDownload class="h-4 w-4" />
+                <Loader2 v-if="cloudBusy" class="h-4 w-4 animate-spin" />
+                <CloudDownload v-else class="h-4 w-4" />
               </button>
 
               <button
-                class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/10 hover:text-white"
-                title="Tải lên Cloud (Phase 3)"
-                @click="store.showToast('Đẩy sách lên Google Drive / Box sẽ kích hoạt ở Phase 3')"
+                class="flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 disabled:opacity-40"
+                :class="book.cloudSynced ? 'text-emerald-400' : 'text-zinc-300 hover:text-white'"
+                :disabled="cloudBusy"
+                :title="book.cloudSynced ? 'Đã đồng bộ trên Cloud (bấm để kiểm tra/đẩy lại)' : 'Tải lên Cloud'"
+                @click="handleCloudUpload"
               >
                 <CloudUpload class="h-4 w-4" />
               </button>
@@ -308,11 +371,11 @@ async function handleConfirmDelete(opts: DeleteBookOptions) {
                 </button>
                 <div class="my-1 h-px bg-white/10" />
                 <button
-                  class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-                  @click="extraMenuOpen = false; store.showToast('Chia sẻ link có thời hạn từ Google Drive / Box sẽ có ở Phase 3')"
+                  class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-zinc-200 hover:bg-white/10"
+                  @click="extraMenuOpen = false; shareResult = null; shareModalOpen = true"
                 >
-                  <Share2 class="h-3.5 w-3.5" />
-                  <span>Chia sẻ link có thời hạn (Phase 3)</span>
+                  <Share2 class="h-3.5 w-3.5 text-blue-400" />
+                  <span>Chia sẻ link có thời hạn</span>
                 </button>
               </div>
             </div>
@@ -585,5 +648,70 @@ async function handleConfirmDelete(opts: DeleteBookOptions) {
       @confirm="handleConfirmDelete"
       @close="deleteDialogOpen = false"
     />
+
+    <!-- Expiring Cloud Share Link Modal -->
+    <div
+      v-if="shareModalOpen && book"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+      @click="shareModalOpen = false"
+    >
+      <div
+        class="w-full max-w-md rounded-2xl border border-white/10 bg-[#232327] p-5 text-[#e8e8ea] shadow-2xl"
+        @click.stop
+      >
+        <div class="flex items-center justify-between">
+          <h3 class="text-[14.5px] font-semibold">Chia sẻ sách qua Cloud</h3>
+          <button class="rounded-md p-1 text-zinc-400 hover:text-white" @click="shareModalOpen = false">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+        <p class="mt-1 truncate text-[12px] text-zinc-400">{{ book.title }}</p>
+
+        <div class="mt-4">
+          <label class="mb-1.5 block text-[12px] text-zinc-300">Thời hạn link chia sẻ</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button
+              v-for="opt in [
+                { h: 24, label: '24 giờ' },
+                { h: 168, label: '7 ngày' },
+                { h: 720, label: '30 ngày' },
+              ]"
+              :key="opt.h"
+              class="rounded-xl py-2 text-[12.5px] font-medium transition"
+              :class="shareTtlHours === opt.h ? 'bg-blue-600 text-white' : 'bg-white/8 text-zinc-300 hover:bg-white/14'"
+              @click="shareTtlHours = opt.h"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <button
+          class="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2 text-[13px] font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+          :disabled="cloudBusy"
+          @click="generateShareLink"
+        >
+          <Loader2 v-if="cloudBusy" class="h-4 w-4 animate-spin" />
+          <Share2 v-else class="h-4 w-4" />
+          <span>{{ cloudBusy ? 'Đang tạo link trên Cloud...' : 'Tạo link chia sẻ' }}</span>
+        </button>
+
+        <div v-if="shareResult" class="mt-4 space-y-2 rounded-xl border border-emerald-500/25 bg-black/30 p-3 select-text">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11.5px] font-medium text-emerald-300">Link chia sẻ đã sẵn sàng</span>
+            <button
+              class="flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11.5px] text-white hover:bg-white/15"
+              @click="copyShareUrl"
+            >
+              <Check v-if="copiedShareUrl" class="h-3 w-3 text-emerald-400" />
+              <Copy v-else class="h-3 w-3" />
+              <span>{{ copiedShareUrl ? 'Đã chép' : 'Sao chép' }}</span>
+            </button>
+          </div>
+          <p class="break-all font-mono text-[11.5px] text-blue-300">{{ shareResult.url }}</p>
+          <p v-if="shareResult.note" class="text-[11px] text-zinc-400">{{ shareResult.note }}</p>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

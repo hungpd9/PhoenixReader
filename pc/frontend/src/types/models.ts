@@ -254,3 +254,32 @@ export interface StorageInfo {
   databaseBytes: number
   totalBytes: number
 }
+
+export interface SyncStatus {
+  connected: boolean
+  provider: '' | 'gdrive' | 'box'
+  accountEmail: string
+  syncing: boolean
+  lastSyncAt: number
+  lastError: string
+  pendingQueue: number
+  redirectUri: string
+  clientId: string
+  hasClientSecret: boolean
+}
+
+export interface SyncReport {
+  uploadedBooks: number
+  downloadedMeta: number
+  syncedStates: number
+  deletedRemote: number
+  completedAt: number
+}
+
+export interface ShareLinkResult {
+  url: string
+  expiresAt: number
+  provider: string
+  fileId: string
+  note?: string
+}

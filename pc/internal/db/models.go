@@ -128,7 +128,15 @@ type DeleteBookOptions struct {
 	DeleteReadData bool     `json:"deleteReadData"` // true also removes notes, highlights, bookmarks, history
 }
 
-// ReadingHistoryEntry represents a saved navigation jump point (up to 15 per book).
+// SyncQueueItem represents a pending background cloud synchronization task.
+type SyncQueueItem struct {
+	ID        int64  `json:"id"`
+	BookHash  string `json:"bookHash"`
+	Action    string `json:"action"` // "push_book", "push_state", "push_library", "delete_book_cloud", "delete_state_cloud"
+	CreatedAt int64  `json:"createdAt"`
+	Attempts  int    `json:"attempts"`
+	LastError string `json:"lastError"`
+}
 type ReadingHistoryEntry struct {
 	ID           int64  `json:"id"`
 	BookHash     string `json:"bookHash"`

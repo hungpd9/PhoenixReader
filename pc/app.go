@@ -14,6 +14,7 @@ import (
 	"PhoenixReader/internal/formats"
 	"PhoenixReader/internal/library"
 	"PhoenixReader/internal/storage"
+	"PhoenixReader/internal/syncengine"
 	"PhoenixReader/internal/translate"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -30,6 +31,7 @@ type App struct {
 	ctx         context.Context
 	mu          sync.RWMutex
 	lib         *library.Service
+	syncEng     *syncengine.Engine
 	storageMode string
 	exeDir      string
 	defaultDir  string
@@ -56,8 +58,10 @@ func NewApp() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	eng := syncengine.NewEngine(svc.Store(), svc.DataDir(), svc.BooksDir(), svc.CoversDir())
 	return &App{
 		lib:         svc,
+		syncEng:     eng,
 		storageMode: mode,
 		exeDir:      exeDir,
 		defaultDir:  defaultDir,
@@ -69,6 +73,12 @@ func (a *App) currentLib() *library.Service {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.lib
+}
+
+func (a *App) currentSync() *syncengine.Engine {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.syncEng
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -210,6 +220,7 @@ func (a *App) relocateStorage(targetDir, targetMode string, moveExisting bool) (
 	}
 
 	a.lib = newSvc
+	a.syncEng = syncengine.NewEngine(newSvc.Store(), newSvc.DataDir(), newSvc.BooksDir(), newSvc.CoversDir())
 	a.storageMode = targetMode
 
 	if moveExisting {
@@ -258,6 +269,13 @@ func (a *App) ImportBookPaths(paths []string) *BatchImportResponse {
 			continue
 		}
 		res.Imported = append(res.Imported, *item)
+		// Auto-check & auto-push newly imported book to Cloud in the background
+		if se := a.currentSync(); se != nil && se.IsConnected() && item.Book != nil {
+			bookHash := item.Book.Hash
+			go func() {
+				_, _ = se.EnsureBookUploaded(context.Background(), bookHash)
+			}()
+		}
 	}
 	return res
 }
@@ -347,7 +365,31 @@ func (a *App) PushReadingHistory(entry db.ReadingHistoryEntry) ([]db.ReadingHist
 }
 
 func (a *App) OpenBook(hash string) (*library.OpenBookPayload, error) {
-	return a.currentLib().OpenBook(hash)
+	lib := a.currentLib()
+	se := a.currentSync()
+	if se != nil && se.IsConnected() {
+		// If cloud-only book (☁↓), lazily download before opening
+		if b, err := lib.Store().GetBook(hash); err == nil && b != nil && !b.HasLocalFile {
+			if _, dlErr := se.DownloadBookFromCloud(context.Background(), hash); dlErr != nil {
+				return nil, fmt.Errorf("không thể tải sách từ Cloud: %w", dlErr)
+			}
+		}
+		// Pull & merge latest state from Cloud (best-effort)
+		_ = se.SyncBookState(context.Background(), hash)
+	}
+
+	payload, err := lib.OpenBook(hash)
+	if err != nil {
+		return nil, err
+	}
+
+	// Auto-push local book in background if it hasn't been synced to Cloud yet
+	if se != nil && se.IsConnected() && payload.Book != nil && !payload.Book.CloudSynced {
+		go func() {
+			_, _ = se.EnsureBookUploaded(context.Background(), hash)
+		}()
+	}
+	return payload, nil
 }
 
 func (a *App) GetChapter(hash string, chapterIndex int) (*epub.ChapterContent, error) {
@@ -410,6 +452,59 @@ func (a *App) Translate(text, provider, targetLang string) (*translate.Result, e
 		ctx = context.Background()
 	}
 	return a.translator.Translate(ctx, text, provider, targetLang)
+}
+
+// --- Cloud Sync (Google Drive & Box.com) ---
+
+func (a *App) GetCloudSyncStatus() syncengine.SyncStatus {
+	return a.currentSync().GetStatus()
+}
+
+func (a *App) ConnectCloudProvider(provider, clientID, clientSecret string) (syncengine.SyncStatus, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.currentSync().Connect(ctx, provider, clientID, clientSecret, func(u string) {
+		runtime.BrowserOpenURL(a.ctx, u)
+	})
+}
+
+func (a *App) DisconnectCloudProvider() error {
+	return a.currentSync().Disconnect()
+}
+
+func (a *App) SyncCloudNow() (*syncengine.SyncReport, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.currentSync().SyncAll(ctx)
+}
+
+func (a *App) UploadBookToCloud(hash string) (bool, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.currentSync().EnsureBookUploaded(ctx, hash)
+}
+
+func (a *App) DownloadBookFromCloud(hash string) error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := a.currentSync().DownloadBookFromCloud(ctx, hash)
+	return err
+}
+
+func (a *App) CreateBookShareLink(hash string, ttlHours int) (*syncengine.ShareLinkResult, error) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.currentSync().CreateBookShareLink(ctx, hash, ttlHours)
 }
 
 // --- Settings ---
