@@ -518,7 +518,7 @@ func (a *App) GeneratePairingQR(includeToken bool) (*syncengine.PairingQRResult,
 	return a.currentSync().GeneratePairingQR(includeToken, settings)
 }
 
-// --- Text-to-Speech (Edge Neural TTS) ---
+// --- Text-to-Speech (Piper Offline AI + Edge Neural TTS) ---
 
 func (a *App) ListTTSVoices() []tts.VoiceInfo {
 	return a.ttsSvc.ListVoices()
@@ -530,6 +530,22 @@ func (a *App) SynthesizeTTS(text, voiceID string, rate float64) (*tts.Synthesize
 		ctx = context.Background()
 	}
 	return a.ttsSvc.Synthesize(ctx, text, voiceID, rate)
+}
+
+func (a *App) ListPiperVoices() []tts.PiperVoiceStatus {
+	return a.ttsSvc.ListPiperVoices()
+}
+
+func (a *App) DownloadPiperVoice(voiceID string) error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.ttsSvc.DownloadPiperVoice(ctx, voiceID)
+}
+
+func (a *App) DeletePiperVoice(voiceID string) error {
+	return a.ttsSvc.DeletePiperVoice(voiceID)
 }
 
 // --- Settings ---

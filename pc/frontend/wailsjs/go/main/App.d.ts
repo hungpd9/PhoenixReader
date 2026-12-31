@@ -29,9 +29,13 @@ export function DeleteCollection(arg1:string):Promise<void>;
 
 export function DeleteHighlight(arg1:string,arg2:string):Promise<void>;
 
+export function DeletePiperVoice(arg1:string):Promise<void>;
+
 export function DisconnectCloudProvider():Promise<void>;
 
 export function DownloadBookFromCloud(arg1:string):Promise<void>;
+
+export function DownloadPiperVoice(arg1:string):Promise<void>;
 
 export function ExportBookDialog(arg1:string):Promise<string>;
 
@@ -54,6 +58,8 @@ export function ImportBookPaths(arg1:Array<string>):Promise<main.BatchImportResp
 export function ListBooks(arg1:db.ListBooksFilter):Promise<Array<db.Book>>;
 
 export function ListCollections():Promise<Array<db.Collection>>;
+
+export function ListPiperVoices():Promise<Array<tts.PiperVoiceStatus>>;
 
 export function ListReadingHistory(arg1:string):Promise<Array<db.ReadingHistoryEntry>>;
 

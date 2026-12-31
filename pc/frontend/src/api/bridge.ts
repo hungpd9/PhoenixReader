@@ -10,6 +10,7 @@ import type {
   ListBooksFilter,
   OpenBookPayload,
   PairingQRResult,
+  PiperVoiceStatus,
   ProgressUpdate,
   ReaderSettings,
   ReadingHistoryEntry,
@@ -65,6 +66,9 @@ interface WailsAppBindings {
   GeneratePairingQR(includeToken: boolean): Promise<PairingQRResult>
   ListTTSVoices(): Promise<TTSVoice[]>
   SynthesizeTTS(text: string, voiceId: string, rate: number): Promise<TTSSynthesizeResult>
+  ListPiperVoices(): Promise<PiperVoiceStatus[]>
+  DownloadPiperVoice(voiceId: string): Promise<void>
+  DeletePiperVoice(voiceId: string): Promise<void>
 }
 
 interface WailsRuntime {
@@ -138,6 +142,9 @@ export const api = {
   listTTSVoices: () => getApp().ListTTSVoices(),
   synthesizeTTS: (text: string, voiceId: string, rate: number) =>
     getApp().SynthesizeTTS(text, voiceId, rate),
+  listPiperVoices: () => getApp().ListPiperVoices(),
+  downloadPiperVoice: (voiceId: string) => getApp().DownloadPiperVoice(voiceId),
+  deletePiperVoice: (voiceId: string) => getApp().DeletePiperVoice(voiceId),
 }
 
 export const windowControls = {

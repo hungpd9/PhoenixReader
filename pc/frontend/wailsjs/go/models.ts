@@ -323,6 +323,8 @@ export namespace db {
 	    libraryView: string;
 	    librarySort: string;
 	    libraryGroupBy: string;
+	    ttsVoice: string;
+	    ttsRate: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ReaderSettings(source);
@@ -342,6 +344,8 @@ export namespace db {
 	        this.libraryView = source["libraryView"];
 	        this.librarySort = source["librarySort"];
 	        this.libraryGroupBy = source["libraryGroupBy"];
+	        this.ttsVoice = source["ttsVoice"];
+	        this.ttsRate = source["ttsRate"];
 	    }
 	}
 	export class ReadingHistoryEntry {
@@ -840,6 +844,38 @@ export namespace translate {
 
 export namespace tts {
 	
+	export class PiperVoiceStatus {
+	    id: string;
+	    name: string;
+	    description: string;
+	    language: string;
+	    gender: string;
+	    approxSizeMb: number;
+	    installed: boolean;
+	    downloading: boolean;
+	    progress: number;
+	    stage: string;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PiperVoiceStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.language = source["language"];
+	        this.gender = source["gender"];
+	        this.approxSizeMb = source["approxSizeMb"];
+	        this.installed = source["installed"];
+	        this.downloading = source["downloading"];
+	        this.progress = source["progress"];
+	        this.stage = source["stage"];
+	        this.error = source["error"];
+	    }
+	}
 	export class SynthesizeResult {
 	    audioDataUri: string;
 	    voiceId: string;

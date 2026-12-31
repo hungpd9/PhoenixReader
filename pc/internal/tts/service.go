@@ -55,10 +55,11 @@ type Service struct {
 	cache     map[string]string
 	order     []string
 	inflight  map[string]*inflightCall
-	sem       chan struct{} // limit concurrent Edge WS dials to 2 to avoid rate-limiting while never deadlocking foreground
+	sem       chan struct{} // limit concurrent Edge WS dials to 3 to avoid rate-limiting while never deadlocking foreground
 	cacheDir  string
 	clockSkew float64
 	muid      string
+	piper     *PiperManager
 }
 
 type inflightCall struct {
@@ -72,8 +73,10 @@ func NewService() *Service {
 }
 
 func NewServiceWithCacheDir(cacheDir string) *Service {
+	var piperDir string
 	if cacheDir != "" {
 		_ = os.MkdirAll(cacheDir, 0o755)
+		piperDir = filepath.Join(filepath.Dir(cacheDir), "tts_piper")
 	}
 	return &Service{
 		cache:    make(map[string]string),
@@ -81,35 +84,58 @@ func NewServiceWithCacheDir(cacheDir string) *Service {
 		sem:      make(chan struct{}, 3),
 		cacheDir: cacheDir,
 		muid:     generateMUID(),
+		piper:    NewPiperManager(piperDir),
 	}
 }
 
-// SetCacheDir updates the disk cache directory (e.g. after storage relocation).
+// SetCacheDir updates the disk cache and Piper model directories (e.g. after storage relocation).
 func (s *Service) SetCacheDir(cacheDir string) {
 	if cacheDir != "" {
 		_ = os.MkdirAll(cacheDir, 0o755)
+		s.piper.SetBaseDir(filepath.Join(filepath.Dir(cacheDir), "tts_piper"))
 	}
 	s.mu.Lock()
 	s.cacheDir = cacheDir
 	s.mu.Unlock()
 }
 
-// Close is a no-op now that each synthesis uses a clean, short-lived IPv4 WebSocket.
-func (s *Service) Close() {}
-
-// ListVoices returns curated high-quality neural voices plus offline system voice option.
-func (s *Service) ListVoices() []VoiceInfo {
-	return []VoiceInfo{
-		{ID: "vi-VN-HoaiMyNeural", Name: "Hoài My (Nữ · Tiếng Việt)", Language: "vi", Gender: "Female", Engine: "edge"},
-		{ID: "vi-VN-NamMinhNeural", Name: "Nam Minh (Nam · Tiếng Việt)", Language: "vi", Gender: "Male", Engine: "edge"},
-		{ID: "en-US-AriaNeural", Name: "Aria (Female · English US)", Language: "en", Gender: "Female", Engine: "edge"},
-		{ID: "en-US-GuyNeural", Name: "Guy (Male · English US)", Language: "en", Gender: "Male", Engine: "edge"},
-		{ID: "en-GB-SoniaNeural", Name: "Sonia (Female · English UK)", Language: "en", Gender: "Female", Engine: "edge"},
-		{ID: "zh-CN-XiaoxiaoNeural", Name: "Xiaoxiao (女 · 中文)", Language: "zh", Gender: "Female", Engine: "edge"},
-		{ID: "ja-JP-NanamiNeural", Name: "Nanami (女性 · 日本語)", Language: "ja", Gender: "Female", Engine: "edge"},
-		{ID: "ko-KR-SunHiNeural", Name: "SunHi (여성 · 한국어)", Language: "ko", Gender: "Female", Engine: "edge"},
-		{ID: "system", Name: "Giọng hệ thống (Windows Offline)", Language: "all", Gender: "System", Engine: "system"},
+// Close releases native Piper TTS engine resources.
+func (s *Service) Close() {
+	if s.piper != nil {
+		s.piper.Close()
 	}
+}
+
+func (s *Service) ListPiperVoices() []PiperVoiceStatus {
+	return s.piper.ListVoices()
+}
+
+func (s *Service) DownloadPiperVoice(ctx context.Context, voiceID string) error {
+	return s.piper.DownloadVoice(ctx, voiceID)
+}
+
+func (s *Service) DeletePiperVoice(voiceID string) error {
+	return s.piper.DeleteVoice(voiceID)
+}
+
+// ListVoices returns installed offline Piper AI voices, Edge Neural online voices, and system voice.
+func (s *Service) ListVoices() []VoiceInfo {
+	voices := make([]VoiceInfo, 0, 14)
+	if s.piper != nil {
+		voices = append(voices, s.piper.InstalledVoiceInfos()...)
+	}
+	voices = append(voices,
+		VoiceInfo{ID: "vi-VN-HoaiMyNeural", Name: "Hoài My (Nữ · Edge Online)", Language: "vi", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "vi-VN-NamMinhNeural", Name: "Nam Minh (Nam · Edge Online)", Language: "vi", Gender: "Male", Engine: "edge"},
+		VoiceInfo{ID: "en-US-AriaNeural", Name: "Aria (Female · English US)", Language: "en", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "en-US-GuyNeural", Name: "Guy (Male · English US)", Language: "en", Gender: "Male", Engine: "edge"},
+		VoiceInfo{ID: "en-GB-SoniaNeural", Name: "Sonia (Female · English UK)", Language: "en", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "zh-CN-XiaoxiaoNeural", Name: "Xiaoxiao (女 · 中文)", Language: "zh", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "ja-JP-NanamiNeural", Name: "Nanami (女性 · 日本語)", Language: "ja", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "ko-KR-SunHiNeural", Name: "SunHi (여성 · 한국어)", Language: "ko", Gender: "Female", Engine: "edge"},
+		VoiceInfo{ID: "system", Name: "Giọng hệ thống (Windows Offline)", Language: "all", Gender: "System", Engine: "system"},
+	)
+	return voices
 }
 
 // sanitizeTTSText strips ASCII control characters that would cause Edge SSML XML rejection.
@@ -129,7 +155,7 @@ func cacheHashKey(voiceID, rateStr, text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Synthesize generates MP3 audio for text using Edge Neural TTS with RAM + Disk cache.
+// Synthesize generates audio (MP3 via Edge Neural or WAV via local Piper AI) with RAM + Disk cache.
 func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate float64) (*SynthesizeResult, error) {
 	cleaned := sanitizeTTSText(text)
 	if cleaned == "" {
@@ -141,6 +167,16 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 	if rate <= 0 {
 		rate = 1.0
 	}
+	isPiper := strings.HasPrefix(voiceID, "piper:")
+	engineName := "edge"
+	fileExt := ".mp3"
+	mimePrefix := "data:audio/mpeg;base64,"
+	if isPiper {
+		engineName = "piper"
+		fileExt = ".wav"
+		mimePrefix = "data:audio/wav;base64,"
+	}
+
 	rateStr := formatSSMLRate(rate)
 	hashKey := cacheHashKey(voiceID, rateStr, cleaned)
 
@@ -148,20 +184,20 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 	s.mu.RLock()
 	if cached, ok := s.cache[hashKey]; ok {
 		s.mu.RUnlock()
-		return &SynthesizeResult{AudioDataURI: cached, VoiceID: voiceID, Engine: "edge"}, nil
+		return &SynthesizeResult{AudioDataURI: cached, VoiceID: voiceID, Engine: engineName}, nil
 	}
 	cacheDir := s.cacheDir
 	s.mu.RUnlock()
 
-	// 2. Disk MP3 cache (~2ms, works even when offline!)
+	// 2. Disk audio cache (~2ms, works even when offline!)
 	if cacheDir != "" {
-		diskPath := filepath.Join(cacheDir, hashKey+".mp3")
-		if mp3Bytes, err := os.ReadFile(diskPath); err == nil && len(mp3Bytes) > 0 {
+		diskPath := filepath.Join(cacheDir, hashKey+fileExt)
+		if audioBytes, err := os.ReadFile(diskPath); err == nil && len(audioBytes) > 0 {
 			now := time.Now()
 			_ = os.Chtimes(diskPath, now, now)
-			dataURI := "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(mp3Bytes)
+			dataURI := mimePrefix + base64.StdEncoding.EncodeToString(audioBytes)
 			s.putCache(hashKey, dataURI)
-			return &SynthesizeResult{AudioDataURI: dataURI, VoiceID: voiceID, Engine: "edge"}, nil
+			return &SynthesizeResult{AudioDataURI: dataURI, VoiceID: voiceID, Engine: engineName}, nil
 		}
 	}
 
@@ -187,37 +223,43 @@ func (s *Service) Synthesize(ctx context.Context, text, voiceID string, rate flo
 		close(call.done)
 	}()
 
-	// 4. Edge Neural TTS over fresh IPv4 WebSocket with fast-fail retry (no stale half-open sockets)
-	mp3Bytes, err := s.synthesizeEdgeWS(ctx, cleaned, voiceID, rateStr)
+	// 4. Synthesize via local Piper AI (100% offline) OR Edge Neural TTS (IPv4 hedged)
+	var audioBytes []byte
+	var err error
+	if isPiper {
+		audioBytes, err = s.piper.SynthesizeWAV(ctx, cleaned, voiceID, rate)
+	} else {
+		audioBytes, err = s.synthesizeEdgeWS(ctx, cleaned, voiceID, rateStr)
+	}
 	if err != nil {
 		call.err = err
 		return nil, err
 	}
-	if len(mp3Bytes) == 0 {
-		call.err = errors.New("Edge TTS không trả về dữ liệu âm thanh")
+	if len(audioBytes) == 0 {
+		call.err = errors.New("TTS không trả về dữ liệu âm thanh")
 		return nil, call.err
 	}
 
-	// Persist MP3 to disk atomically so replay, pause/resume, and chapter revisits are instant
+	// Persist audio to disk atomically so replay, pause/resume, and chapter revisits are instant
 	if cacheDir != "" {
-		s.writeDiskCache(cacheDir, hashKey, mp3Bytes)
+		s.writeDiskCacheExt(cacheDir, hashKey, fileExt, audioBytes)
 	}
 
-	dataURI := "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(mp3Bytes)
+	dataURI := mimePrefix + base64.StdEncoding.EncodeToString(audioBytes)
 	s.putCache(hashKey, dataURI)
 
 	call.res = &SynthesizeResult{
 		AudioDataURI: dataURI,
 		VoiceID:      voiceID,
-		Engine:       "edge",
+		Engine:       engineName,
 	}
 	return call.res, nil
 }
 
-func (s *Service) writeDiskCache(cacheDir, hashKey string, mp3Bytes []byte) {
-	finalPath := filepath.Join(cacheDir, hashKey+".mp3")
+func (s *Service) writeDiskCacheExt(cacheDir, hashKey, ext string, audioBytes []byte) {
+	finalPath := filepath.Join(cacheDir, hashKey+ext)
 	tmpPath := finalPath + ".tmp"
-	if err := os.WriteFile(tmpPath, mp3Bytes, 0o644); err == nil {
+	if err := os.WriteFile(tmpPath, audioBytes, 0o644); err == nil {
 		_ = os.Rename(tmpPath, finalPath)
 		go pruneDiskCache(cacheDir, maxDiskCacheBytes, targetDiskCacheBytes)
 	}
@@ -236,7 +278,7 @@ func pruneDiskCache(dir string, maxBytes, targetBytes int64) {
 	var files []fileStat
 	var total int64
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mp3") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".mp3") && !strings.HasSuffix(e.Name(), ".wav")) {
 			continue
 		}
 		info, err := e.Info()

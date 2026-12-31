@@ -42,12 +42,20 @@ export function DeleteHighlight(arg1, arg2) {
   return window['go']['main']['App']['DeleteHighlight'](arg1, arg2);
 }
 
+export function DeletePiperVoice(arg1) {
+  return window['go']['main']['App']['DeletePiperVoice'](arg1);
+}
+
 export function DisconnectCloudProvider() {
   return window['go']['main']['App']['DisconnectCloudProvider']();
 }
 
 export function DownloadBookFromCloud(arg1) {
   return window['go']['main']['App']['DownloadBookFromCloud'](arg1);
+}
+
+export function DownloadPiperVoice(arg1) {
+  return window['go']['main']['App']['DownloadPiperVoice'](arg1);
 }
 
 export function ExportBookDialog(arg1) {
@@ -92,6 +100,10 @@ export function ListBooks(arg1) {
 
 export function ListCollections() {
   return window['go']['main']['App']['ListCollections']();
+}
+
+export function ListPiperVoices() {
+  return window['go']['main']['App']['ListPiperVoices']();
 }
 
 export function ListReadingHistory(arg1) {

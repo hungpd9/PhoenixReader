@@ -5,25 +5,28 @@ import {
   CloudOff,
   Copy,
   Database,
+  Download,
   ExternalLink,
   FolderOpen,
   FolderSync,
   HardDrive,
+  Headphones,
   Image as ImageIcon,
   Loader2,
   Package,
   QrCode,
   RefreshCw,
   ShieldAlert,
+  Trash2,
   X,
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/bridge'
 import { useAppStore } from '../stores/appStore'
-import type { PairingQRResult, StorageInfo, SyncStatus } from '../types/models'
+import type { PairingQRResult, PiperVoiceStatus, StorageInfo, SyncStatus } from '../types/models'
 
 const props = defineProps<{
-  initialTab?: 'storage' | 'cloud'
+  initialTab?: 'storage' | 'cloud' | 'tts'
 }>()
 
 const emit = defineEmits<{
@@ -31,7 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useAppStore()
-const activeTab = ref<'storage' | 'cloud'>(props.initialTab || 'storage')
+const activeTab = ref<'storage' | 'cloud' | 'tts'>(props.initialTab || 'storage')
 const info = ref<StorageInfo | null>(null)
 const loading = ref(true)
 const migrating = ref(false)
@@ -52,6 +55,67 @@ const qrIncludeToken = ref(true)
 const qrResult = ref<PairingQRResult | null>(null)
 const qrSecondsLeft = ref(60)
 let qrTimer: number | undefined
+
+// Offline Piper AI TTS voices state
+const piperVoices = ref<PiperVoiceStatus[]>([])
+let piperPollTimer: number | undefined
+
+async function refreshPiperVoices() {
+  try {
+    piperVoices.value = (await api.listPiperVoices()) ?? []
+  } catch {
+    // ignore
+  }
+}
+
+function startPiperPolling() {
+  if (piperPollTimer) return
+  piperPollTimer = window.setInterval(async () => {
+    await refreshPiperVoices()
+    if (!piperVoices.value.some((v) => v.downloading)) {
+      stopPiperPolling()
+    }
+  }, 400)
+}
+
+function stopPiperPolling() {
+  if (piperPollTimer) {
+    window.clearInterval(piperPollTimer)
+    piperPollTimer = undefined
+  }
+}
+
+async function downloadPiper(voice: PiperVoiceStatus) {
+  startPiperPolling()
+  try {
+    await api.downloadPiperVoice(voice.id)
+    await refreshPiperVoices()
+    store.showToast(`Đã tải xong giọng Offline AI: ${voice.name}`, 3200)
+  } catch (err) {
+    await refreshPiperVoices()
+    store.showToast(`Tải giọng thất bại: ${String(err)}`, 4000)
+  } finally {
+    stopPiperPolling()
+  }
+}
+
+async function deletePiper(voice: PiperVoiceStatus) {
+  try {
+    await api.deletePiperVoice(voice.id)
+    if (store.settings.ttsVoice === voice.id) {
+      await store.updateSettings({ ttsVoice: '' })
+    }
+    await refreshPiperVoices()
+    store.showToast(`Đã xóa giọng ${voice.name}`)
+  } catch (err) {
+    store.showToast(`Không xóa được giọng: ${String(err)}`, 3200)
+  }
+}
+
+async function selectDefaultPiper(voice: PiperVoiceStatus) {
+  await store.updateSettings({ ttsVoice: voice.id })
+  store.showToast(`Đã đặt "${voice.name}" làm giọng đọc mặc định`)
+}
 
 const modeBadge = computed(() => {
   switch (info.value?.mode) {
@@ -242,11 +306,12 @@ async function toggleQrIncludeToken() {
 }
 
 onMounted(() => {
-  void Promise.all([refreshInfo(), refreshSyncStatus()])
+  void Promise.all([refreshInfo(), refreshSyncStatus(), refreshPiperVoices()])
 })
 
 onBeforeUnmount(() => {
   stopQrTimer()
+  stopPiperPolling()
 })
 </script>
 
@@ -277,6 +342,14 @@ onBeforeUnmount(() => {
           >
             <Cloud class="h-3.5 w-3.5" />
             <span>Cloud Sync</span>
+          </button>
+          <button
+            class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition"
+            :class="activeTab === 'tts' ? 'bg-white/12 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+            @click="activeTab = 'tts'"
+          >
+            <Headphones class="h-3.5 w-3.5" />
+            <span>Giọng đọc Offline</span>
           </button>
         </div>
 
@@ -583,6 +656,96 @@ onBeforeUnmount(() => {
           <p class="text-[11.5px] leading-relaxed text-zinc-500">
             Dữ liệu đồng bộ trực tiếp vào thư mục <code class="text-zinc-300">/PhoenixReader/</code> trên Cloud cá nhân của bạn — không qua bất kỳ máy chủ trung gian nào. Khi import hoặc mở sách, app tự kiểm tra và đẩy sách chưa có lên Cloud theo SHA-256.
           </p>
+        </div>
+      </div>
+
+      <!-- TAB 3: OFFLINE PIPER AI TTS -->
+      <div v-if="activeTab === 'tts'" class="flex-1 overflow-y-auto p-5 space-y-4">
+        <div class="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] p-4">
+          <div class="flex items-center gap-2 text-[13px] font-semibold text-emerald-300">
+            <Headphones class="h-4 w-4" />
+            <span>Giọng đọc AI 100% Offline (Sherpa-ONNX · Piper VITS)</span>
+          </div>
+          <p class="mt-1.5 text-[12px] leading-relaxed text-zinc-300">
+            Chạy trực tiếp trên CPU máy tính — không cần mạng, không bao giờ rớt kết nối hay nhảy giọng, tốc độ tổng hợp ~0.3 giây/đoạn. Lần tải đầu tiên sẽ tự động tải kèm runtime Sherpa-ONNX (~8 MB) và eSpeak-NG (~9 MB).
+          </p>
+        </div>
+
+        <div class="space-y-3">
+          <div
+            v-for="v in piperVoices"
+            :key="v.id"
+            class="rounded-xl border border-white/10 bg-[#1b1b1e] p-4"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="text-[13.5px] font-semibold text-white">{{ v.name }}</span>
+                  <span
+                    v-if="store.settings.ttsVoice === v.id"
+                    class="rounded-full bg-blue-500/20 px-2 py-0.5 text-[10.5px] font-medium text-blue-300"
+                  >
+                    Mặc định
+                  </span>
+                  <span
+                    v-else-if="v.installed"
+                    class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300"
+                  >
+                    Đã tải
+                  </span>
+                </div>
+                <p class="mt-1 text-[12px] text-zinc-400">{{ v.description }}</p>
+                <p class="mt-1 text-[11px] text-zinc-500">Dung lượng model: ~{{ v.approxSizeMb }} MB</p>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1.5">
+                <template v-if="v.installed">
+                  <button
+                    v-if="store.settings.ttsVoice !== v.id"
+                    class="rounded-lg bg-blue-600 px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-blue-500"
+                    @click="selectDefaultPiper(v)"
+                  >
+                    Chọn mặc định
+                  </button>
+                  <button
+                    class="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.06] text-zinc-400 transition hover:bg-red-500/20 hover:text-red-300"
+                    title="Xóa model giọng này"
+                    @click="deletePiper(v)"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </button>
+                </template>
+                <button
+                  v-else
+                  class="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                  :disabled="v.downloading"
+                  @click="downloadPiper(v)"
+                >
+                  <Loader2 v-if="v.downloading" class="h-3.5 w-3.5 animate-spin" />
+                  <Download v-else class="h-3.5 w-3.5" />
+                  <span>{{ v.downloading ? `${v.progress}%` : 'Tải giọng' }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Download Progress Bar -->
+            <div v-if="v.downloading" class="mt-3 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] text-zinc-400">
+                <span>{{ v.stage || 'Đang tải...' }}</span>
+                <span class="tabular-nums">{{ v.progress }}%</span>
+              </div>
+              <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  class="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                  :style="{ width: `${v.progress}%` }"
+                />
+              </div>
+            </div>
+
+            <p v-if="v.error" class="mt-2 text-[11.5px] text-red-400">
+              Lỗi: {{ v.error }}
+            </p>
+          </div>
         </div>
       </div>
     </div>

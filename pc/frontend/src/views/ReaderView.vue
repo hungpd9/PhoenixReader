@@ -121,7 +121,7 @@ const ttsVoiceId = ref(store.settings.ttsVoice || 'vi-VN-HoaiMyNeural')
 const ttsRate = ref(store.settings.ttsRate > 0 ? store.settings.ttsRate : 1.0)
 const ttsSentences = ref<ReadableSentence[]>([])
 const ttsIndex = ref(0)
-const ttsActiveEngine = ref<'edge' | 'system'>('edge')
+const ttsActiveEngine = ref<'piper' | 'edge' | 'system'>('edge')
 let ttsAudio: HTMLAudioElement | null = null
 let ttsAudioBlobUrl: string | null = null
 let ttsAudioLoadedIdx = -1
@@ -599,13 +599,16 @@ function pickDefaultVoiceForBook(voices: TTSVoice[], lang: string): string {
 function dataUriToBlobUrl(dataUri: string): string {
   const comma = dataUri.indexOf(',')
   if (comma < 0) return dataUri
+  const header = dataUri.slice(0, comma)
+  const mimeMatch = header.match(/data:([^;]+);/)
+  const mime = mimeMatch ? mimeMatch[1] : 'audio/mpeg'
   const b64 = dataUri.slice(comma + 1)
   const bin = atob(b64)
   const bytes = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) {
     bytes[i] = bin.charCodeAt(i)
   }
-  return URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
+  return URL.createObjectURL(new Blob([bytes], { type: mime }))
 }
 
 function disposeTtsAudio() {
@@ -783,7 +786,7 @@ async function playTtsAt(idx: number) {
     const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, voiceAtStart, rateAtStart)
     if (session !== ttsSessionId || !ttsPlaying.value) return
 
-    ttsActiveEngine.value = 'edge'
+    ttsActiveEngine.value = voiceAtStart.startsWith('piper:') ? 'piper' : 'edge'
     ttsLoading.value = false
 
     const blobUrl = dataUriToBlobUrl(audioDataUri)
@@ -826,7 +829,7 @@ async function playTtsAt(idx: number) {
       if (session !== ttsSessionId || !ttsPlaying.value) return
       const audioDataUri = await getOrSynthesizeEdgeAudio(sentence.text, ttsVoiceId.value, ttsRate.value)
       if (session !== ttsSessionId || !ttsPlaying.value) return
-      ttsActiveEngine.value = 'edge'
+      ttsActiveEngine.value = ttsVoiceId.value.startsWith('piper:') ? 'piper' : 'edge'
       ttsLoading.value = false
       const blobUrl = dataUriToBlobUrl(audioDataUri)
       const audio = new Audio(blobUrl)
@@ -887,7 +890,7 @@ function toggleTtsPlay() {
   }
   if (ttsPlaying.value) {
     ttsPlaying.value = false
-    if (ttsActiveEngine.value === 'edge' && ttsAudio && !ttsAudio.ended) {
+    if ((ttsActiveEngine.value === 'edge' || ttsActiveEngine.value === 'piper') && ttsAudio && !ttsAudio.ended) {
       // Instant pause: keep loaded audio & exact playback position
       ttsAudio.pause()
       return

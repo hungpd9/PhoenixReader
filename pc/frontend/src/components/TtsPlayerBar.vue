@@ -18,7 +18,7 @@ defineProps<{
   rate: number
   currentIndex: number
   totalSentences: number
-  activeEngine: 'edge' | 'system'
+  activeEngine: 'piper' | 'edge' | 'system'
 }>()
 
 const emit = defineEmits<{
@@ -103,9 +103,15 @@ const speeds = [0.8, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0]
       <span class="tabular-nums">{{ Math.min(totalSentences, currentIndex + 1) }}/{{ totalSentences }}</span>
       <span
         class="rounded-full px-1.5 py-0.5 text-[10px]"
-        :class="activeEngine === 'edge' ? 'bg-blue-500/20 text-blue-300' : 'bg-white/10 text-zinc-300'"
+        :class="
+          activeEngine === 'piper'
+            ? 'bg-emerald-500/20 text-emerald-300'
+            : activeEngine === 'edge'
+              ? 'bg-blue-500/20 text-blue-300'
+              : 'bg-white/10 text-zinc-300'
+        "
       >
-        {{ activeEngine === 'edge' ? 'Neural' : 'Offline' }}
+        {{ activeEngine === 'piper' ? 'Piper AI' : activeEngine === 'edge' ? 'Neural' : 'Offline' }}
       </span>
     </div>
 

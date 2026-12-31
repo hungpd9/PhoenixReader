@@ -299,11 +299,25 @@ export interface TTSVoice {
   name: string
   language: string
   gender: string
-  engine: 'edge' | 'system'
+  engine: 'piper' | 'edge' | 'system'
 }
 
 export interface TTSSynthesizeResult {
   audioDataUri: string
   voiceId: string
   engine: string
+}
+
+export interface PiperVoiceStatus {
+  id: string
+  name: string
+  description: string
+  language: string
+  gender: string
+  approxSizeMb: number
+  installed: boolean
+  downloading: boolean
+  progress: number
+  stage: string
+  error: string
 }
